@@ -1,0 +1,23 @@
+.git
+.github
+.vscode
+.idea
+.DS_Store
+
+.venv
+venv
+__pycache__
+*.py[cod]
+*.egg-info
+.pytest_cache
+.ruff_cache
+
+.env
+.env.*
+!.env.example
+
+# Local/private data and generated model files
+data/
+artifacts/
+notebooks/
+tests/

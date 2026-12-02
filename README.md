@@ -28,6 +28,7 @@ be developed and tested independently.
 ├── src/affect_chat/
 │   ├── adapters/             # Speech, vision, and LLM integrations
 │   ├── api/                  # HTTP application and request/response schemas
+│   ├── evaluation/           # Offline affect-model evaluation
 │   └── pipeline/             # Prompt assembly and modality orchestration
 ├── tests/
 └── artifacts/               # Model outputs/checkpoints (not committed)
@@ -51,6 +52,39 @@ uvicorn affect_chat.main:app --reload
 
 The starter API exposes `GET /health`. Run the initial test suite with
 `pytest`.
+
+### Run with Docker
+
+Install Docker Desktop (macOS/Windows) or Docker Engine (Linux), then build and
+start the app from the repository root:
+
+```bash
+docker compose up --build
+```
+
+The API is available at `http://localhost:8000`; check `http://localhost:8000/health`
+for its health status. Stop the container with `Ctrl+C`, or run
+`docker compose down` in another terminal. To share the built image rather than
+the source, tag it for your registry, push it, and have others pull that tag.
+
+Docker packages the Python runtime and installed libraries with the application,
+so users do not need to install those libraries on their host OS. For consistent
+rebuilds over time, pin dependencies with a committed lockfile and pin the base
+image by digest; the current version ranges and `python:3.11-slim` tag are
+convenient starter defaults, not a fully reproducible build.
+
+The current container runs the starter API only. The future microphone/webcam
+capture should normally happen in a client app/browser and send processed inputs
+to the API. Direct access to a host camera, microphone, or GPU from inside a
+container needs additional platform-specific device/runtime configuration.
+
+### Evaluate facial-affect models
+
+The offline evaluation pipeline compares a frozen DINOv3 linear probe with
+pretrained FER-7 classifiers. Install the optional dependencies with
+`python -m pip install -e '.[affect-eval,dev]'`, prepare a labeled face-image
+manifest, then follow [docs/affect-evaluation.md](docs/affect-evaluation.md) for
+the data format, model access requirements, command, and interpretation notes.
 
 ### Development notes
 
