@@ -1,0 +1,6 @@
+# large local files that should not be pushed to GitHub
+DiffusionFER/
+weights/
+emotion_head.pt
+logs/
+__pycache__/
