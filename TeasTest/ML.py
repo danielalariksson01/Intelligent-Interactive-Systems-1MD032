@@ -1,5 +1,4 @@
 import copy
-import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -7,60 +6,70 @@ import pandas as pd
 import torch
 from PIL import Image
 from sklearn.metrics import accuracy_score, classification_report, f1_score
-from sklearn.model_selection import train_test_split
 from torch import nn
 from transformers import AutoImageProcessor, AutoModel
 
-#paths for all the images
-DATA_DIR = Path(__file__).parent / "DiffusionFER" / "DiffusionEmotion_S"
-IMG_ROOT = DATA_DIR / "DiffusionEmotion_S_cropped"  # same folder name as the paths in dataset_sheet.csv
-EMOTIONS = ["neutral", "happy", "sad", "surprise", "fear", "disgust", "angry"]  # index = expression in the csv
+HERE = Path(__file__).parent
+CSV_FILE = HERE / "fer2013.csv"
+PATCH_FILE = HERE / "fer2013_patches.npy"
+MODEL_FILE = HERE / "emotion_head.pt"
+EMOTIONS = ["neutral", "happy", "sad", "surprise", "fear", "disgust", "angry"]  # same order as EmotionRecognizer.py
+FER_TO_OURS = {0: 6, 1: 5, 2: 4, 3: 1, 4: 2, 5: 3, 6: 0}  # FER2013: 0 angry 1 disgust 2 fear 3 happy 4 sad 5 surprise 6 neutral
 DINO_NAME = "facebook/dinov3-vits16plus-pretrain-lvd1689m"
 D, C, GRID = 384, len(EMOTIONS), 14  # DINO vector size, number of classes, 14x14 = 196 patches
 
-# unzip cropped/<emotion>.zip once
-for zf in (DATA_DIR / "cropped").glob("*.zip"):
-    if not (IMG_ROOT / zf.stem).exists():
-        zipfile.ZipFile(zf).extractall(IMG_ROOT)
-
-# the csv gives the annotated emotion (y) for each image
-df = pd.read_csv(DATA_DIR / "dataset_sheet.csv")
-df["path"] = df["subDirectory_filePath"].apply(lambda p: DATA_DIR / p)
-df["emotion"] = df["expression"].map(lambda i: EMOTIONS[i])
-
-#incase there are duplicates or missing files
-df = df[df["path"].apply(Path.exists)]
-df = df.drop_duplicates("subDirectory_filePath").reset_index(drop=True)
-
-images = [Image.open(p).convert("RGB") for p in df["path"]]  # X
-labels = df["expression"].to_numpy()                          # y
-
 SEED = 42
+TRAIN_PER_CLASS = 1500  # at most this many training images per emotion (disgust only has 436)
+VAL_SIZE = 1500         # random part of PublicTest
 torch.manual_seed(SEED)
 device = "cuda" if torch.cuda.is_available() else "cpu"
 
-# stratified split 70 / 15 / 15, every split gets the same class proportions
-idx = np.arange(len(df))
-idx_train, idx_tmp = train_test_split(idx, test_size=0.30, stratify=labels, random_state=SEED)
-idx_val, idx_test = train_test_split(idx_tmp, test_size=0.50, stratify=labels[idx_tmp], random_state=SEED)
+
+# ---- read FER2013: 48x48 grayscale faces, one row per image, already split by "Usage" ----
+df = pd.read_csv(CSV_FILE)
+df.columns = ["emotion", "pixels", "Usage"]
+df["label"] = df["emotion"].map(FER_TO_OURS)
+
+# the full dataset does not fit in memory as DINO patches, so use a subset:
+#   train: at most TRAIN_PER_CLASS per emotion (more balanced), val: part of PublicTest, test: all of PrivateTest
+train = df[df["Usage"] == "Training"].sample(frac=1, random_state=SEED).groupby("label").head(TRAIN_PER_CLASS)
+val = df[df["Usage"] == "PublicTest"].sample(VAL_SIZE, random_state=SEED)
+test = df[df["Usage"] == "PrivateTest"]
+data = pd.concat([train, val, test]).reset_index(drop=True)
+
+labels = data["label"].to_numpy()  # y
+n_train, n_val = len(train), len(val)
+idx_train = np.arange(n_train)
+idx_val = np.arange(n_train, n_train + n_val)
+idx_test = np.arange(n_train + n_val, len(data))
+print(f"train {len(idx_train)}, val {len(idx_val)}, test {len(idx_test)} images")
+print(pd.crosstab(data["label"].map(lambda i: EMOTIONS[i]), data["Usage"]))
 
 
-# DINOv3 (frozen): one 384-dim vector per patch, 14x14 = 196 patches per image. Run once and save to disk.
+def to_image(pixels):
+    """'70 80 82 ...' (48*48 numbers) -> grayscale PIL image as RGB, which DINO expects."""
+    return Image.fromarray(np.array(pixels.split(), dtype=np.uint8).reshape(48, 48)).convert("RGB")
+
+
+# ---- DINOv3 (frozen): one 384-dim vector per patch, 14x14 = 196 patches per image. Run once and save to disk ----
 # (EmotionRecognizer.py does the same for the webcam faces, keep the two in sync)
-PATCH_FILE = DATA_DIR / "dino_patches.npy"
 if not PATCH_FILE.exists():
     processor = AutoImageProcessor.from_pretrained(DINO_NAME)
     dino = AutoModel.from_pretrained(DINO_NAME).to(device).eval()
     skip = 1 + dino.config.num_register_tokens  # CLS + register tokens come before the patches
 
-    feats = []
+    feats = np.empty((len(data), GRID * GRID, D), dtype=np.float16)  # filled batch by batch to save memory
     with torch.inference_mode():
-        for i in range(0, len(images), 32):
-            inputs = processor(images=images[i:i + 32], return_tensors="pt").to(device)
-            feats.append(dino(**inputs).last_hidden_state[:, skip:].half().cpu())
-    np.save(PATCH_FILE, torch.cat(feats).numpy())
+        for i in range(0, len(data), 64):
+            images = [to_image(p) for p in data["pixels"].iloc[i:i + 64]]
+            inputs = processor(images=images, return_tensors="pt").to(device)
+            feats[i:i + 64] = dino(**inputs).last_hidden_state[:, skip:].half().cpu().numpy()
+            if i % 1280 == 0:
+                print(f"DINO: {i}/{len(data)} images")
+    np.save(PATCH_FILE, feats)
 
-patches = torch.from_numpy(np.load(PATCH_FILE)).float()  # (N, 196, 384)
+patches = torch.from_numpy(np.load(PATCH_FILE))  # (N, 196, 384), kept as float16 to save memory
+assert len(patches) == len(data), "fer2013_patches.npy does not match the data, delete it and run again"
 y = torch.from_numpy(labels).long()
 
 
@@ -100,15 +109,16 @@ class TransformerHead(nn.Module):  # lets the patches exchange information (e.g.
         return self.fc(self.layer(x).mean(dim=1))
 
 
-def predict(model, ids):
+def predict(model, ids, batch_size=256):
     model.eval()
     with torch.no_grad():
-        return model(patches[ids].to(device)).argmax(dim=1).cpu().numpy()
+        return np.concatenate([model(patches[b].float().to(device)).argmax(dim=1).cpu().numpy()
+                               for b in np.array_split(ids, max(1, len(ids) // batch_size))])
 
 
-def train(model, lr, epochs=40, batch_size=64):
+def train(model, lr, epochs=20, batch_size=64):
     model.to(device)
-    # weighted loss: rare classes (fear, disgust) count more
+    # weighted loss: rare classes (disgust) count more
     counts = np.bincount(labels[idx_train], minlength=C)
     loss_fn = nn.CrossEntropyLoss(weight=torch.tensor(len(idx_train) / (C * counts), dtype=torch.float).to(device))
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
@@ -118,7 +128,7 @@ def train(model, lr, epochs=40, batch_size=64):
         model.train()
         for b in torch.randperm(len(idx_train)).split(batch_size):
             ids = idx_train[b.numpy()]
-            loss = loss_fn(model(patches[ids].to(device)), y[ids].to(device))
+            loss = loss_fn(model(patches[ids].float().to(device)), y[ids].to(device))
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -131,7 +141,7 @@ def train(model, lr, epochs=40, batch_size=64):
 
 
 # ---- hyperparameter search: every combination is trained on train and scored on val ----
-LRS = [1e-4, 3e-4, 1e-3]
+LRS = [3e-4, 1e-3]
 DROPOUTS = [0.1, 0.3]
 
 models, search = {}, []
@@ -167,6 +177,5 @@ print(classification_report(labels[idx_test], preds[best][1], target_names=EMOTI
 
 # ---- save the winner so EmotionRecognizer.py can use it live ----
 # TorchScript stores the model together with its code, so EmotionRecognizer.py doesn't need the classes above
-MODEL_FILE = Path(__file__).parent / "emotion_head.pt"
 torch.jit.script(models[best].cpu().eval()).save(str(MODEL_FILE))
 print(f"Saved {best} to {MODEL_FILE}")

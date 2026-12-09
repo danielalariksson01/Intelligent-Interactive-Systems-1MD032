@@ -1,6 +1,8 @@
 # large local files that should not be pushed to GitHub
 DiffusionFER/
 weights/
-emotion_head.pt
+fer2013.csv
+*.npy
+*.pt
 logs/
 __pycache__/

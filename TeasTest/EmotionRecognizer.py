@@ -31,6 +31,7 @@ def predict_emotions(faces):
     """faces: list of 224x224 RGB PIL images -> list of (emotion, confidence, {emotion: probability})."""
     if not faces:
         return []
+    faces = [f.convert("L").convert("RGB") for f in faces]  # grayscale, like the FER2013 training images
     inputs = processor(images=faces, return_tensors="pt").to(device)
     patches = dino(**inputs).last_hidden_state[:, skip:]  # (B, 196, 384), same as in ML.py
     probs = head(patches.float()).softmax(dim=1).cpu()
