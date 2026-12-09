@@ -70,14 +70,18 @@ async def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--auth-key", default=None)
     parser.add_argument("--asr", action="store_true")
-    parser.add_argument("--voice", default="Matthew", help="Voice to switch to first ('' to keep current)")
+    parser.add_argument("--voice", default="TonyNeural (en-US) - Microsoft Azure",
+                        help="Voice ID or name to switch to first ('' to keep current)")
     args = parser.parse_args()
 
     furhat = AsyncFurhatClient(args.host, args.auth_key)
     await furhat.connect()
     try:
         if args.voice:
-            status = await furhat.request_voice_config(name=args.voice, provider="Amazon", language="en-US")
+            if " - " in args.voice:
+                status = await furhat.request_voice_config(voice_id=args.voice)
+            else:
+                status = await furhat.request_voice_config(name=args.voice, language="en-US")
             print("Voice after switching:", status.get("voice_id"))
         await furhat.request_listen_config(languages=["en-US"])
         await furhat.request_attend_location(0.0, 0.0, 1.0)
@@ -86,7 +90,10 @@ async def main() -> None:
         voices = await furhat.request_voice_status()
         faces = await furhat.request_face_status()
         print("Voice in use:", voices.get("voice_id"))
-        print("Voices:", json.dumps(voices.get("voice_list", [])[:30], indent=1))
+        voice_list = voices.get("voice_list", [])
+        print(f"Voices ({len(voice_list)}; Neural/standard voices move the lips, '-generative' ones do not):")
+        for v in voice_list:
+            print("  ", v.get("voice_id", v) if isinstance(v, dict) else v)
         print("Face in use:", faces.get("face_id"))
         print("Faces:", json.dumps(faces.get("face_list", []), indent=1))
 

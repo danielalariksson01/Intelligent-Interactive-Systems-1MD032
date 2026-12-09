@@ -93,6 +93,20 @@ python scripts/chat_with_furhat.py --robot console  # no Furhat: type instead
 
 See [docs/furhat-interaction.md](docs/furhat-interaction.md) for how the code is organised.
 
+### Webcam perception (Tea's pipeline)
+
+One-time setup: accept the terms of the gated DINOv3 model at
+https://huggingface.co/facebook/dinov3-vits16plus-pretrain-lvd1689m and put a
+Hugging Face token in `.env` (`HF_TOKEN=...`). Then:
+
+```bash
+python -m pip install -e ".[perception]"
+python -m pip install --no-deps openface-test   # OpenFace; --no-deps skips its outdated pins
+python scripts/run_perception.py                 # webcam window; downloads weights the first time
+python scripts/chat_with_furhat.py --webcam      # chat, printing how you seemed per utterance
+python scripts/chat_with_furhat.py --webcam --adaptive  # Furhat adapts to how you seem
+```
+
 ### Evaluate facial-affect models
 
 The offline evaluation pipeline compares a frozen DINOv3 linear probe with

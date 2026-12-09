@@ -90,3 +90,24 @@ def test_missing_api_key_gives_clear_error(tmp_path, monkeypatch) -> None:
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     with pytest.raises(RuntimeError, match="LLM_API_KEY"):
         GeminiChat.from_env(tmp_path / ".env")
+
+
+def test_gemini_gets_the_style_as_a_bracketed_line() -> None:
+    pytest.importorskip("google.genai")
+    from types import SimpleNamespace
+
+    from affect_chat.llm import GeminiChat
+
+    sent: list[str] = []
+
+    class FakeChat:
+        async def send_message(self, text: str):
+            sent.append(text)
+            return SimpleNamespace(text="**Sure.**")
+
+    chat = GeminiChat(api_key="test-key")
+    chat._chat = FakeChat()
+    assert asyncio.run(chat.reply("hello", style="Be warm.")) == "Sure."
+    assert asyncio.run(chat.reply("again")) == "Sure."
+    assert sent == ["[How to word your reply: Be warm.]\nhello", "again"]
+    assert "never mention" in chat.system_prompt

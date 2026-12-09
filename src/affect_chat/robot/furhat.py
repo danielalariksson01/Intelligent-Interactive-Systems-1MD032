@@ -42,15 +42,21 @@ from affect_chat.robot.base import (
 
 logger = logging.getLogger(__name__)
 
+# Typical conversational pace, used only when Furhat sends no "speech started" event.
+SPEECH_WORDS_PER_SECOND = 2.5
+
 
 @dataclass
 class FurhatSettings:
     host: str = "127.0.0.1"  # Virtual Furhat on this laptop
     auth_key: str | None = None  # not needed for a local Virtual Furhat
     language: str = "en-US"  # speech recognition language
-    voice_name: str | None = "Matthew"  # Amazon Polly, US English. None = keep current voice
-    voice_provider: str | None = "Amazon"
-    voice_language: str | None = "en-US"
+    # Microsoft Azure Neural voice, US English. Neural voices send mouth-shape timing
+    # (visemes), so the lips move; Amazon Polly *generative* voices do not.
+    # Either an exact voice ID (contains " - ") or a voice name. None = keep current voice.
+    voice_name: str | None = "TonyNeural (en-US) - Microsoft Azure"
+    voice_provider: str | None = None  # only used with a plain name
+    voice_language: str | None = "en-US"  # only used with a plain name
     face_id: str | None = None  # None = keep current face
     user_position: tuple[float, float, float] = (0.0, 0.0, 1.0)  # straight ahead, 1 m
 
@@ -110,15 +116,19 @@ class FurhatRobot:
 
     async def _set_voice(self) -> None:
         s = self.settings
+        if " - " in s.voice_name:  # a full voice ID as listed by furhat_probe.py
+            request = {"voice_id": s.voice_name}
+            wanted = s.voice_name
+        else:
+            request = {"name": s.voice_name, "provider": s.voice_provider, "language": s.voice_language}
+            wanted = s.voice_name
         try:
-            status = await self._client.request_voice_config(
-                name=s.voice_name, provider=s.voice_provider, language=s.voice_language
-            )
+            status = await self._client.request_voice_config(**request)
         except TimeoutError:
             logger.warning("Furhat did not confirm the voice change to %s", s.voice_name)
             return
         current = str((status or {}).get("voice_id", ""))
-        if s.voice_name.lower() not in current.lower():
+        if wanted.lower() not in current.lower():
             print(
                 f"Warning: Furhat's voice is {current!r}, not {s.voice_name!r}. "
                 "Run scripts/furhat_probe.py to list voices and pass one with --voice."
@@ -176,11 +186,24 @@ class FurhatRobot:
             heard.text = event.get("text") or ""
             # hear.end arrives after Furhat has waited out end_speech_timeout of
             # silence, so the user actually stopped talking about that much earlier.
-            estimate = time.time() - s.end_speech_timeout
+            now = time.time()
+            end = now - s.end_speech_timeout
             if last_partial_at:
-                estimate = max(estimate, last_partial_at[-1])
-            heard.speech_started_at = heard.speech_started_at or heard.listen_started_at
-            heard.speech_ended_at = max(heard.speech_started_at, estimate)
+                end = max(end, last_partial_at[-1])
+            end = max(end, heard.listen_started_at)
+            if heard.speech_started_at is None:
+                # Without hear.start or partials, falling back to when listening began
+                # would count the waiting time as speech. Estimate from the word count.
+                words = len(heard.text.split())
+                heard.speech_started_at = max(heard.listen_started_at, end - words / SPEECH_WORDS_PER_SECOND)
+                heard.start_estimated = True
+            heard.speech_ended_at = max(heard.speech_started_at, end)
+            logger.debug(
+                "heard %r: listen +0.0 s, speech %+.1f..%+.1f s, hear.end %+.1f s%s",
+                heard.text[:40], heard.speech_started_at - heard.listen_started_at,
+                heard.speech_ended_at - heard.listen_started_at, now - heard.listen_started_at,
+                " (start estimated)" if heard.start_estimated else "",
+            )
 
         async def on_listen_end(event: dict) -> None:
             heard.cause = event.get("cause") or heard.cause

@@ -27,6 +27,16 @@ llm = [
     "google-genai>=1.0",
     "python-dotenv>=1.0",
 ]
+perception = [
+    "huggingface_hub>=0.34",
+    "numpy>=1.26",
+    "opencv-python>=4.9",
+    "Pillow>=10.3",
+    "timm>=1.0",
+    "torch>=2.7",
+    "torchvision>=0.22",
+    "transformers>=4.57.1",
+]
 affect-eval = [
     "Pillow>=10.3",
     "scikit-learn>=1.5",

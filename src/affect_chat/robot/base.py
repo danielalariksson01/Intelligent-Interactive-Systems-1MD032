@@ -43,6 +43,9 @@ class Heard:
     listen_started_at: float
     speech_started_at: float | None = None
     speech_ended_at: float | None = None
+    # True if Furhat never said when speech began, so the start was estimated
+    # from the number of words (see FurhatRobot.listen).
+    start_estimated: bool = False
 
     @property
     def is_silence(self) -> bool:

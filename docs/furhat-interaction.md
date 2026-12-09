@@ -1,9 +1,10 @@
-# Furhat connection, Gemini chat and the dialogue interface
+# Furhat connection, Gemini chat, webcam perception and the dialogue interface
 
 What is built now: talking to the Virtual Furhat from Python, listening through
-Furhat's built-in speech recognition, and a free chat answered by Gemini. The
-interview state machine, perception and the report are added later in small
-steps; the folders already follow the "Interview coach pipeline" board.
+Furhat's built-in speech recognition, a free chat answered by Gemini, and
+Tea's webcam perception (emotion, eye contact, head pose) running alongside.
+The interview state machine and the report are added later in small steps; the
+folders follow the "Interview coach pipeline" board.
 
 ## Project structure
 
@@ -12,7 +13,8 @@ steps; the folders already follow the "Interview coach pipeline" board.
 | `src/affect_chat/robot/` | FurhatRobot adapter, Virtual Furhat | Built |
 | `src/affect_chat/llm/` | LLM coach (Gemini) | Built: free chat |
 | `src/affect_chat/dialogue/` | State machine (in control) | Built: base class + free chat |
-| `src/affect_chat/perception/` | Webcam, face crop, DINOv3, OpenFace, smoothing | Placeholder |
+| `src/affect_chat/perception/` | Webcam, face crop, DINOv3, OpenFace, smoothing, AffectTimeline | Built (from TeasTest) |
+| `src/affect_chat/behaviour/` | Behaviour per affect | Built: style table + adaptive free chat |
 | `src/affect_chat/report/` | Session log, final report | Placeholder |
 
 ```text
@@ -23,6 +25,9 @@ dialogue/  FreeChat (a StateMachine) ── reply(text) ──> llm/  GeminiChat
         │  say() / listen() / gesture() / look_at()
         ▼
 robot/     FurhatRobot ── WebSocket (Realtime API) ──> Virtual Furhat (voice, face, mic + ASR)
+
+perception/  Perception thread: webcam ─> face ─> DINOv3 + head, OpenFace gaze/head pose
+             └─ push(Observation) ─> PerceptionTimeline <─ summary(start, end) ── FreeChat
 ```
 
 ## Talking to Furhat: `robot/`
@@ -48,7 +53,8 @@ open. Both sides send JSON messages: ours start with `request.`, Furhat's with
 `response.`. The `furhat-realtime-api` package opens the socket, logs in and
 runs a background reader that calls our handlers for each incoming message.
 
-`FurhatRobot.connect()` sets the voice (Amazon Matthew, US English), then the
+`FurhatRobot.connect()` sets the voice (`TonyNeural (en-US) - Microsoft Azure`;
+see the lips note below), then the
 listening language (`en-US`; set after the voice because a voice change can
 switch it), and turns the head to a point straight ahead (the virtual Furhat
 cannot see the user).
@@ -72,7 +78,11 @@ chat, longer for interview answers) and `max_seconds`.
 
 `hear.end` only arrives after Furhat has waited out the silence, so
 `speech_ended_at` is corrected to when the user actually stopped (the last
-live text, or `hear.end` minus `end_speech_timeout`). Answer length and the
+live text, or `hear.end` minus `end_speech_timeout`). If Furhat sends neither
+`hear.start` nor live text, the start is estimated from the word count (2.5
+words per second) instead of counting the wait before the user spoke, and
+`Heard.start_estimated` is set (shown as `~` in the chat). Run the chat with
+`-v` to see the exact speech timings for each utterance. Answer length and the
 time window for webcam affect will use these times. They are `time.time()`
 values so they line up with perception timestamps.
 
@@ -88,6 +98,117 @@ LLM_MODEL=gemini-3.6-flash # optional
 
 Anything with `async reply(text) -> str` works as a chat model, so tests use a
 fake. For the interview, the LLM calls from the "LLM stuff" doc are added here.
+
+## Webcam perception: `perception/`
+
+Tea's TeasTest scripts, restructured so they load once and run in a background
+thread next to the dialogue. TeasTest itself is unchanged (and `ML.py` there is
+still how the emotion head is trained).
+
+| File | From TeasTest | Does |
+| --- | --- | --- |
+| `faces.py` | PreprocessFromCam.py | RetinaFace (OpenFace) finds faces; the largest one is the user; 224x224 crop + 5 landmarks |
+| `emotion.py` | EmotionRecognizer.py | Frozen DINOv3 patches (196 x 384) -> Tea's trained head -> 7 emotion probabilities |
+| `cues.py` | NonVerbalCues.py | Gaze from OpenFace's multitask model (eye contact = within 10 degrees), head pose from the landmarks |
+| `timeline.py` | SlidingWindow | Shared, thread-safe store; `summary(start, end)` averages probabilities like Tea's 2 s window |
+| `affect.py` | | The 7 emotions and the spec's 4 interview states |
+| `runner.py` | the `__main__` loop | `Perception`: models + webcam + background thread; records latency per frame |
+| `weights.py` | | Finds or downloads the weights |
+
+Each processed frame becomes an `Observation` (time, emotion probabilities, eye
+contact, gaze and head angles, latency). The dialogue asks for a `Summary` over
+any window, normally one utterance, using the robot's `Heard` times:
+
+```python
+summary = timeline.summary(heard.speech_started_at, heard.speech_ended_at)
+summary.state            # nervous / composed / confident / tense
+summary.emotion, summary.confidence, summary.eye_contact_ratio, summary.head_yaw
+```
+
+Interview states (spec): fear, sad, surprise -> nervous; neutral -> composed;
+happy -> confident; angry, disgust -> tense.
+
+**Calibration.** The first webcam tests read a relaxed face as "sad 43%"
+(nervous) with eye contact around 10%, because the person looked at Furhat's
+window, not into the camera. So each session starts with a few seconds of the
+person relaxed and looking at Furhat, stored as their baseline
+(`timeline.calibrate(start, end)`). After that:
+
+| | Before calibration | After calibration |
+| --- | --- | --- |
+| Interview state | the top emotion if its probability is at least 0.4, else composed | the non-neutral emotion that rose most above the baseline, if it rose at least 0.15, else composed |
+| Eye contact | gaze within 10 degrees of the camera | gaze within 4 degrees of the baseline gaze (where Furhat is) |
+| Gaze and head angles | raw | relative to the baseline |
+
+The gaze model reports much smaller angles than the real ones: in the first
+test, eye contact only dropped when looking about 45 degrees away with a
+10 degree tolerance, so it counted the whole screen. With 4 degrees, looking
+away from Furhat's window should count as no eye contact; tune it with
+`--eye-contact-deg` in both scripts. Calibration also measures how much the
+gaze reading jitters while the person sits still and warns if that is large
+compared with the tolerance (eye contact would flicker). The emotion numbers
+(0.4, 0.15) are also first guesses to tune on recordings. The person
+must keep a relaxed face during calibration: a smile recorded as baseline makes
+later smiles read as composed. `FreeChat` calibrates on its own when started
+with a webcam (Furhat asks the person to look at it for 4 s);
+`run_perception.py` calibrates during its first seconds and again when you
+press `c`. In the interview, the warm-up question is the natural place for it.
+
+`FreeChat` takes the timeline as `perception=` and, after each utterance,
+prints and stores (in `affect_log`) how the person seemed while saying it.
+Gemini is not told yet.
+
+**Weights.** OpenFace's three files (`Alignment_RetinaFace.pth`,
+`mobilenetV1X0.25_pretrain.tar`, `MTL_backbone.pth`, ~108 MB) download into
+`weights/` at the repo root on first run (gitignored). The emotion head is
+Tea's `TeaEdelborg/emotion-head` from Hugging Face, or `weights/emotion_head.pt`
+if present (or `--head path` in `run_perception.py`). DINOv3 is gated: accept
+its terms on Hugging Face and set `HF_TOKEN` in `.env`.
+
+**Install.** `pip install -e ".[perception]"`, then
+`pip install --no-deps openface-test`. OpenFace's package pins very old
+versions (numpy 1.26, Pillow 9.4, huggingface_hub 0.21) that clash with DINOv3
+and have no builds for new Python versions; it works with current versions, so
+it is installed without its pins.
+
+**Latency.** `perception.stats()` reports the median and 90th-percentile time
+from frame capture to observation and the share within 500 ms (the spec's
+metric). Both scripts print it at the end.
+
+**Note for the report.** The head is trained on FER2013 (Tea's "changing
+dataset" commit), not DiffusionFER as in the project specification.
+
+## Behaviour per affect: `behaviour/`
+
+`behaviour/styles.py` holds the dialogue design's table (the same one the
+earlier interview state machine used): per interview state, the sentence
+length and pauses, the gestures, glances while listening, and the tone for the
+LLM. The interview state machine will reuse `STYLES`.
+
+`AdaptiveBehaviour` applies it in the free chat, with
+`chat_with_furhat.py --webcam --adaptive`:
+
+| When | What decides | What Furhat does |
+| --- | --- | --- |
+| Before a reply | how the person seemed while saying their last utterance (at least the last 2 s of it) | the style's gesture (Smile when nervous or tense, Thoughtful when confident), then the reply split into short sentences with 1 s pauses when nervous or tense, as one utterance otherwise |
+| The wording | the same style | Gemini gets one bracketed line before the user's words, e.g. `[How to word your reply: Be warm and reassuring ... Keep each sentence under 15 words.]`; its system prompt says to follow it without mentioning it |
+| While listening | the live state (last 2 s) | nods (every 6 s nervous, 15 s composed, never confident or tense) and short glances away (nervous, tense), only while the person talks: while Furhat sends live text, or from 2 s after listening starts if it sends none |
+
+The terminal shows the chosen style per reply, e.g.
+`style: nervous: smile, sentences <= 15 words, 1 s pauses, nods every 6 s, glances away`.
+
+**Removing it** (when the interview state machine takes over): delete the
+`--adaptive` option and the `AdaptiveBehaviour(...)` line in
+`chat_with_furhat.py`, the `behaviour` parameter and the `if self.behaviour`
+blocks in `free_chat.py`. Gemini's `style=` argument and the bracket rule in
+its system prompt can stay (unused) or go. Keep `behaviour/styles.py` for the
+interview.
+
+Gesture names checked with `furhat_probe.py` on 9 Dec: Nod, Smile, BigSmile,
+BrowRaise, Thoughtful, Shake, Blink, Surprise, Wink, CloseEyes, OpenEyes,
+Roll, GazeAway, ExpressSad and Oh all exist on the Virtual Furhat. The face in
+use was `dog - default`; for the interview pass an adult face, e.g.
+`--face "adult - default"`.
 
 ## Plugging in a state machine: `dialogue/`
 
@@ -123,17 +244,35 @@ greet → listen → respond → listen … → goodbye.
 ## Running
 
 ```bash
-pip install -e ".[furhat,llm,dev]"
+pip install -e ".[furhat,llm,perception,dev]"
+pip install --no-deps openface-test
 python scripts/furhat_probe.py                      # connection, voices, faces, gestures
+python scripts/run_perception.py                    # webcam window + CSV log, no Furhat
 python scripts/chat_with_furhat.py                  # Virtual Furhat + microphone
+python scripts/chat_with_furhat.py --webcam         # ... plus webcam perception
+python scripts/chat_with_furhat.py --webcam --adaptive  # ... and Furhat adapts to how you seem
 python scripts/chat_with_furhat.py --robot console  # without Furhat
-pytest tests/test_dialogue.py tests/test_furhat_adapter.py
+pytest tests/test_dialogue.py tests/test_furhat_adapter.py tests/test_perception.py tests/test_behaviour.py
 ```
 
 Say "goodbye" to end the chat; it also ends after three silences in a row.
 
 ## Known issues
 
-- The Virtual Furhat's lips do not move on Daniel's laptop, even from the web
-  interface with any face; this is in the SDK, not our code.
+- **Perception may need more fine-tuning** (works as of 9 Dec after calibration):
+  the emotion shift margin (0.15), the eye-contact tolerance (4 degrees, gaze
+  jitter was 3.6 degrees in one test), calibration needing at least 8 face
+  frames (slow machines retry), and latency (159-229 ms normally, ~500 ms when
+  the laptop was under load). Options if needed: calibration that waits for
+  enough frames, face detection on a half-size image, gaze every other frame.
+
+- **Lips (solved 9 Dec):** the lips did not move with Amazon Polly
+  *generative* voices (`Matthew-generative`, `Isabelle-generative`). Furhat
+  moves the lips from the voice's mouth-shape timing (visemes), and Amazon
+  does not provide that for generative voices. Neural voices work; the default
+  is now `TonyNeural (en-US) - Microsoft Azure`. Pick another voice with
+  `--voice "<voice id>"` (`furhat_probe.py` lists them all), but avoid
+  `-generative` ones.
 - Gesture names other than the ones the probe reports as OK do nothing.
+- Behaviour per affect: the intervals (nod every 6 s, glance every 12 s, 1 s
+  pauses) come from the dialogue design and have not been tuned on people yet.

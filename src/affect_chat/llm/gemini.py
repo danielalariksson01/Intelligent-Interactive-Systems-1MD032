@@ -25,7 +25,8 @@ GENERAL_ASSISTANT_PROMPT = (
     "person. Everything you write is read aloud by a text-to-speech voice, so answer "
     "in one to three short, natural spoken sentences. Never use lists, headings, "
     "markdown, emojis, code or links. If you did not understand, ask the person to "
-    "repeat. Answer in English."
+    "repeat. Answer in English. A message may start with a line in square brackets "
+    "saying how to word your reply: follow it, but never mention or quote it."
 )
 
 
@@ -96,9 +97,13 @@ class GeminiChat:
         """Forget the conversation so far."""
         self._chat = self._new_chat()
 
-    async def reply(self, user_text: str) -> str:
-        """Send what the user said and return Gemini's answer, cleaned for speech."""
+    async def reply(self, user_text: str, style: str | None = None) -> str:
+        """Send what the user said and return Gemini's answer, cleaned for speech.
+        ``style`` (adaptive behaviour) is prefixed as a bracketed instruction."""
         from google.genai import errors
+
+        if style:
+            user_text = f"[How to word your reply: {style}]\n{user_text}"
 
         try:
             response = await asyncio.wait_for(self._chat.send_message(user_text), self.timeout)
