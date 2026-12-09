@@ -14,6 +14,7 @@ from transformers import AutoImageProcessor, AutoModel
 from PreprocessFromCam import device, extract_faces
 
 MODEL_FILE = Path(__file__).parent / "emotion_head.pt"  # saved by ML.py
+HF_REPO = "TeaEdelborg/emotion-head"  # trained head on Hugging Face Hub, used if MODEL_FILE is missing
 LOG_DIR = Path(__file__).parent / "logs"
 EMOTIONS = ["neutral", "happy", "sad", "surprise", "fear", "disgust", "angry"]  # same order as in ML.py
 DINO_NAME = "facebook/dinov3-vits16plus-pretrain-lvd1689m"
@@ -23,6 +24,9 @@ WINDOW = 2.0  # seconds: frames are summarised over this window and one row is l
 processor = AutoImageProcessor.from_pretrained(DINO_NAME)
 dino = AutoModel.from_pretrained(DINO_NAME).to(device).eval()
 skip = 1 + dino.config.num_register_tokens  # CLS + register tokens come before the patches
+if not MODEL_FILE.exists():  # not trained locally: download the shared head instead
+    from huggingface_hub import hf_hub_download
+    MODEL_FILE = Path(hf_hub_download(HF_REPO, "emotion_head.pt"))
 head = torch.jit.load(str(MODEL_FILE), map_location=device).eval()
 
 
