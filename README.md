@@ -78,6 +78,21 @@ capture should normally happen in a client app/browser and send processed inputs
 to the API. Direct access to a host camera, microphone, or GPU from inside a
 container needs additional platform-specific device/runtime configuration.
 
+### Chat with Furhat
+
+Start the Virtual Furhat from the Furhat Launcher, turn on the Realtime API and
+choose your microphone and speakers in its web interface (http://localhost:8080).
+Put your Gemini key in `.env` (`LLM_API_KEY=...`), then:
+
+```bash
+python -m pip install -e ".[furhat,llm,dev]"
+python scripts/furhat_probe.py                      # check connection, voices, gestures
+python scripts/chat_with_furhat.py                  # talk to Furhat, Gemini answers
+python scripts/chat_with_furhat.py --robot console  # no Furhat: type instead
+```
+
+See [docs/furhat-interaction.md](docs/furhat-interaction.md) for how the code is organised.
+
 ### Evaluate facial-affect models
 
 The offline evaluation pipeline compares a frozen DINOv3 linear probe with

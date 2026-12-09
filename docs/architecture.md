@@ -7,6 +7,14 @@ Webcam frames ────> affect adapter ──> estimate ───┘
                           System prompt ─────────────┘
 ```
 
+## Interview coach (current design)
+
+The code follows the "Interview coach pipeline" board: `robot/` (Furhat
+connection and listening), `llm/` (Gemini), `dialogue/` (state machines that
+drive the robot), and `perception/` and `report/` (not built yet). See
+[furhat-interaction.md](furhat-interaction.md) for what each part does and how
+a state machine plugs in.
+
 ## Component boundaries
 
 - **API**: accepts prepared chat input and returns a reply. Media capture and
