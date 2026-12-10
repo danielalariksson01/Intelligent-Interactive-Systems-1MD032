@@ -253,13 +253,42 @@ def test_free_chat_calibrates_first(capsys) -> None:
     assert "calibration: baseline sad" in capsys.readouterr().out
 
 
-def test_eye_contact_tolerance_is_tight() -> None:
+def test_eye_contact_tolerance() -> None:
     tl = calibrated_timeline(neutral=0.6)  # baseline gaze -14 degrees
-    tl.push(obs(40.0, gaze_yaw=-12.0, neutral=0.6))  # 2 degrees off: still looking at Furhat
-    tl.push(obs(40.1, gaze_yaw=-9.0, neutral=0.6))  # 5 degrees off: e.g. the edge of the screen
+    tl.push(obs(40.0, gaze_yaw=-9.0, neutral=0.6))  # 5 degrees off: Furhat's face area, counts (6 deg)
+    tl.push(obs(40.1, gaze_yaw=-6.0, neutral=0.6))  # 8 degrees off: e.g. the edge of the screen
+    assert tl.eye_contact_deg == 6.0
     assert tl.summary(40.0, 40.1).eye_contact_ratio == 0.5
-    tl.eye_contact_deg = 10.0  # the old, too generous tolerance counts both
-    assert tl.summary(40.0, 40.1).eye_contact_ratio == 1.0
+    tl.eye_contact_deg = 4.0  # the earlier, too strict tolerance counts neither
+    assert tl.summary(40.0, 40.1).eye_contact_ratio == 0.0
+
+
+def test_natural_smile_counts_as_confident() -> None:
+    # Daniel's test (10 Dec): baseline sad 42 %, a natural smile raised happy by ~5 points.
+    tl = calibrated_timeline(sad=0.42, happy=0.10)
+    for i in range(10):
+        tl.push(obs(60 + i * 0.1, gaze_yaw=-14.0, sad=0.40, happy=0.15))  # +5 points: a relaxed smile
+    s = tl.summary(60, 61)
+    assert s.state is AffectState.CONFIDENT and s.smile_share == 1.0
+    for i in range(10):
+        tl.push(obs(70 + i * 0.1, gaze_yaw=-14.0, sad=0.40, happy=0.12))  # +2 points: noise, not a smile
+    s = tl.summary(70, 71)
+    assert s.state is AffectState.COMPOSED and s.smile_share == 0.0
+
+
+def test_negative_emotions_still_need_a_clear_rise() -> None:
+    tl = calibrated_timeline(sad=0.42, fear=0.05)
+    for i in range(10):
+        tl.push(obs(80 + i * 0.1, gaze_yaw=-14.0, sad=0.42, fear=0.12))  # fear +7 points: not enough for nervous
+    assert tl.summary(80, 81).state is AffectState.COMPOSED
+
+
+def test_only_clear_avoidance_counts_as_looking_away() -> None:
+    tl = calibrated_timeline(neutral=0.6)  # baseline gaze -14 degrees
+    for i in range(10):  # 3 of 10 frames at Furhat: 30 % eye contact
+        tl.push(obs(90 + i * 0.1, gaze_yaw=-14.0 if i < 3 else 10.0, neutral=0.6))
+    s = tl.summary(90, 91)
+    assert s.eye_contact_ratio == 0.3 and not s.looking_away and s.state is AffectState.COMPOSED
 
 
 def test_jitter_warning() -> None:

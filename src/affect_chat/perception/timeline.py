@@ -50,12 +50,15 @@ from affect_chat.perception.affect import (
 )
 
 SMOOTHING_SECONDS = 2.0  # Tea's WINDOW, within the spec's 1-2 s
-DEFAULT_SHIFT_MARGIN = 0.15  # first guess: an emotion must rise 15 points above baseline
+DEFAULT_SHIFT_MARGIN = 0.15  # nervous / tense emotions must rise 15 points above baseline
+# A natural, relaxed smile moved "happy" only ~5 points in Daniel's test (10 Dec):
+# the head was trained on FER2013's posed faces. So happy counts from 4 points.
+DEFAULT_HAPPY_MARGIN = 0.04
 # The gaze model reports much smaller angles than the real ones (in the first
 # test, looking ~45 degrees away read as ~10), so the tolerance is small.
-DEFAULT_EYE_CONTACT_DEG = 4.0
+DEFAULT_EYE_CONTACT_DEG = 6.0  # 4 was too strict: only staring counted (10 Dec)
 # First guess: looking at Furhat less than 40 % of the window counts as avoiding the gaze.
-DEFAULT_LOW_EYE_CONTACT = 0.4
+DEFAULT_LOW_EYE_CONTACT = 0.25  # was 0.4: only clear avoidance should count (10 Dec)
 MIN_GAZE_FRAMES = 3  # fewer frames than this: too little to judge the gaze
 MIN_CALIBRATION_FRAMES = 8
 
@@ -123,6 +126,7 @@ class Summary:
     shift_emotion: str | None = None  # calibrated: the emotion that rose most above baseline
     shift: float | None = None  # ... and by how much (probability points)
     looking_away: bool = False  # calibrated: eye contact below low_eye_contact, counted in `state`
+    smile_share: float = 0.0  # share of frames with a smile (happy above baseline + happy_margin)
 
     def as_dict(self) -> dict:
         data = asdict(self)
@@ -137,7 +141,8 @@ class Summary:
             why = f"{self.emotion} {self.confidence:.0%}, not calibrated"
         if self.looking_away:
             why += ", looking away"
-        return f"{self.state} ({why}), eye contact {self.eye_contact_ratio:.0%}, {self.frames} frames"
+        return (f"{self.state} ({why}), smiled {self.smile_share:.0%}, "
+                f"eye contact {self.eye_contact_ratio:.0%}, {self.frames} frames")
 
 
 def _nanmean(values: list[float]) -> float:
@@ -156,7 +161,8 @@ def _nanstd(values: list[float]) -> float:
 @dataclass
 class PerceptionTimeline:
     threshold: float = DEFAULT_CONFIDENCE_THRESHOLD  # raw rule, before calibration
-    shift_margin: float = DEFAULT_SHIFT_MARGIN  # calibrated rule
+    shift_margin: float = DEFAULT_SHIFT_MARGIN  # calibrated rule (all emotions but happy)
+    happy_margin: float = DEFAULT_HAPPY_MARGIN  # calibrated rule for happy
     eye_contact_deg: float = DEFAULT_EYE_CONTACT_DEG  # calibrated rule
     low_eye_contact: float = DEFAULT_LOW_EYE_CONTACT  # calibrated rule: below this = looking away
     max_age: float = 3600.0  # forget observations older than this (seconds)
@@ -220,12 +226,24 @@ class PerceptionTimeline:
         emotion = max(deltas, key=deltas.get)
         return emotion, deltas[emotion]
 
+    def _margin(self, emotion: str) -> float:
+        return self.happy_margin if emotion == "happy" else self.shift_margin
+
     def _state(self, probs: dict[str, float]) -> AffectState:
         if self.calibration is None:
             emotion = max(probs, key=probs.get)
             return to_state(emotion, probs[emotion], self.threshold)
-        emotion, shift = self._shift(probs)
-        return EMOTION_TO_STATE[emotion] if shift >= self.shift_margin else AffectState.COMPOSED
+        base = self.calibration.probs
+        risen = {e: probs.get(e, 0.0) - base.get(e, 0.0) for e in EMOTIONS if e != "neutral"}
+        risen = {e: d for e, d in risen.items() if d >= self._margin(e)}
+        if not risen:
+            return AffectState.COMPOSED
+        return EMOTION_TO_STATE[max(risen, key=risen.get)]
+
+    def _smiling(self, probs: dict[str, float]) -> bool:
+        if self.calibration is None:
+            return max(probs, key=probs.get) == "happy" and probs["happy"] >= self.threshold
+        return probs.get("happy", 0.0) - self.calibration.probs.get("happy", 0.0) >= self.happy_margin
 
     def _with_gaze(self, state: AffectState, eye_contact_ratio: float, frames: int) -> tuple[AffectState, bool]:
         """Let eye contact change the emotion-based state (calibrated only, see module docstring)."""
@@ -289,6 +307,7 @@ class PerceptionTimeline:
             shift_emotion=shift_emotion,
             shift=round(shift, 4) if shift is not None else None,
             looking_away=looking_away,
+            smile_share=round(sum(self._smiling(f.probs) for f in frames) / n, 3),
         )
 
     def current(self, seconds: float = SMOOTHING_SECONDS, now: float | None = None) -> Summary | None:

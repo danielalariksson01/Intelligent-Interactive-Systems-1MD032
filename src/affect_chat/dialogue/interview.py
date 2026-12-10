@@ -13,9 +13,15 @@ the feedback. Furhat adapts to how the person seems (webcam + `AdaptiveBehaviour
   ("Take your time, there's no rush." when nervous) and listen again; after
   ``max_silences`` it moves on. While the person talks, Furhat nods, glances and
   smiles per the live state (`AdaptiveBehaviour.listening`).
-- followup: one per question. The LLM writes it from the answer; the style
-  decides its kind (supportive when nervous, challenging when confident) and
-  the gesture before it (Smile / BrowRaise).
+- followup: at most one per question (dialogue design rule): always when the
+  person seems confident (a challenge), otherwise only after a short answer
+  (under ``short_answer_words``). The LLM writes it from the answer; the style
+  decides its kind (supportive when nervous, challenging when confident,
+  neutral otherwise) and the gesture before it (Smile / BrowRaise). The
+  question's scripted follow-up of that kind is the LLM's example and the
+  fallback.
+- At any answer, "can you repeat that?" repeats the question once, and
+  "I want to stop" ends the interview (feedback on what was answered so far).
 - feedback: the LLM gets the answers plus a short affect line per answer and
   gives spoken feedback in the current style.
 
@@ -32,18 +38,59 @@ from dataclasses import dataclass, field
 
 from affect_chat.behaviour import STYLES, AdaptiveBehaviour, BehaviourStyle
 from affect_chat.dialogue.base import StateMachine
+from affect_chat.dialogue.intents import wants_repeat, wants_stop
 from affect_chat.llm import ChatModel, clean_for_speech
 from affect_chat.perception.affect import AffectState
-from affect_chat.perception.timeline import SMOOTHING_SECONDS, PerceptionTimeline, Summary
+from affect_chat.perception.timeline import (
+    SMOOTHING_SECONDS,
+    PerceptionTimeline,
+    Summary,
+)
 from affect_chat.robot.base import Heard, ListenSettings
 
 logger = logging.getLogger(__name__)
 
-QUESTIONS: tuple[str, ...] = (
-    "Tell me a little about yourself.",
-    "Why are you interested in this role?",
-    "Tell me about a time you faced a difficult problem. How did you handle it?",
-    "What is one weakness you are working on?",
+@dataclass(frozen=True)
+class InterviewQuestion:
+    """A question with the dialogue design's scripted follow-ups. The follow-ups
+    show the LLM the kind of follow-up wanted and are used if it fails."""
+
+    text: str
+    supportive: str = ""  # follow-up for a nervous candidate: narrower, lower stakes
+    challenging: str = ""  # follow-up for a confident candidate: deeper
+
+    def example(self, kind: str) -> str:
+        if kind == "supportive" and self.supportive:
+            return self.supportive
+        if kind == "challenging" and self.challenging:
+            return self.challenging
+        return NEUTRAL_FOLLOWUP
+
+
+NEUTRAL_FOLLOWUP = "Could you tell me a bit more about that?"
+
+# Q1-Q4 from the dialogue design document.
+QUESTIONS: tuple[InterviewQuestion, ...] = (
+    InterviewQuestion(
+        "Tell me a bit about yourself and why you applied for this role.",
+        supportive="Could you pick one thing from your studies you're especially proud of?",
+        challenging="Why this role specifically and not a similar one at another company?",
+    ),
+    InterviewQuestion(
+        "Describe a time you worked in a team and something went wrong. What did you do?",
+        supportive="What was the outcome in the end?",
+        challenging="Looking back, what would you do differently, and why?",
+    ),
+    InterviewQuestion(
+        "What is a technical or practical problem you solved that you're proud of?",
+        supportive="Can you walk me through just the first step you took?",
+        challenging="How would your solution scale if the problem were ten times bigger?",
+    ),
+    InterviewQuestion(
+        "What is a weakness you are working on, and how?",
+        supportive="That's a very common one. What's one small thing you've done about it?",
+        challenging="Can you give a concrete example where it affected your work?",
+    ),
 )
 
 WARMUP_QUESTION = "Before we begin, how are you feeling today?"
@@ -78,13 +125,17 @@ class Answer:
         if self.perception is None:
             return "no face seen"
         p = self.perception
-        return f"seemed {p.state}, eye contact {p.eye_contact_ratio:.0%}"
+        return f"seemed {p.state}, smiled {p.smile_share:.0%} of the time, eye contact {p.eye_contact_ratio:.0%}"
 
 
 @dataclass
 class InterviewSettings:
-    questions: tuple[str, ...] = QUESTIONS
-    followups: bool = True
+    questions: tuple[InterviewQuestion | str, ...] = QUESTIONS  # plain strings work too
+    followups: bool = True  # False: never ask follow-ups
+    # "design": always when confident, otherwise only after a short answer.
+    # "always": after every question (the behaviour before 10 Dec).
+    followup_rule: str = "design"
+    short_answer_words: int = 20
     max_silences: int = 2  # nudges per question before moving on
     calibration_seconds: float = 4.0
     answer_listen: ListenSettings = field(
@@ -109,9 +160,13 @@ class Interview(StateMachine):
         self.behaviour = behaviour
         self.settings = settings or InterviewSettings()
         self.echo = echo
+        self.questions = tuple(q if isinstance(q, InterviewQuestion) else InterviewQuestion(q)
+                               for q in self.settings.questions)
         self.index = 0  # current question
         self.asked_followup = False
         self.current_question = ""
+        self.repeated = False  # the current question was already repeated once
+        self.stopped = False  # the candidate asked to stop
         self.silences = 0
         self.answers: list[Answer] = []
         self.transcript: list[tuple[str, str]] = []  # ("furhat" | "user", text)
@@ -159,6 +214,31 @@ class Interview(StateMachine):
         print(f"        style:  {style.describe()}")
         return style
 
+    def _wants_followup(self, answer_text: str) -> bool:
+        """The dialogue design's rule: challenge a confident candidate, otherwise
+        follow up only when the answer was short."""
+        if not self.settings.followups or self.asked_followup:
+            return False
+        if self.settings.followup_rule == "always":
+            return True
+        if self._style().state is AffectState.CONFIDENT:
+            return True
+        return len(answer_text.split()) < self.settings.short_answer_words
+
+    async def _handle_intent(self, heard: Heard) -> str | None:
+        """Next state if the candidate asked to stop or to repeat, else None."""
+        if wants_stop(heard.text):
+            self.stopped = True
+            print(f"        intent: stop ({heard.text!r})")
+            await self._say("Okay, let's stop here.", self._style())
+            return "feedback" if self.answers else "goodbye"
+        if wants_repeat(heard.text) and not self.repeated:
+            self.repeated = True
+            print(f"        intent: repeat ({heard.text!r})")
+            await self._say(f"Of course. {self.current_question}", self._style())
+            return "answer"
+        return None
+
     async def _llm(self, prompt: str, style: BehaviourStyle, fallback: str) -> str:
         try:
             text = clean_for_speech(await self.model.reply(prompt, style=style.llm_instruction()))
@@ -191,6 +271,10 @@ class Interview(StateMachine):
             await self._say("Thank you.")
         await self._say(WARMUP_QUESTION)
         heard = await self._listen(ListenSettings(no_speech_timeout=8.0))
+        if wants_stop(heard.text):
+            self.stopped = True
+            await self._say("Okay, let's stop here.")
+            return "goodbye"
         if not heard.is_silence:
             self.transcript.append(("user", heard.text))
             if self.echo:
@@ -202,8 +286,9 @@ class Interview(StateMachine):
         return "ask"
 
     async def ask(self) -> str:
-        self.current_question = self.settings.questions[self.index]
+        self.current_question = self.questions[self.index].text
         self.asked_followup = False
+        self.repeated = False
         self.silences = 0
         style = self._style()
         await self.robot.look_at_user()
@@ -224,13 +309,15 @@ class Interview(StateMachine):
         self.transcript.append(("user", heard.text))
         if self.echo:
             print(f"YOU:    {heard.text}   ({heard.duration or 0:.1f} s)")
+        if (intent_next := await self._handle_intent(heard)) is not None:
+            return intent_next
         summary = self._summary(heard)
         asked_with = self._style().state
         self._adapt(summary)
         start = heard.speech_started_at or heard.listen_started_at
         self.answers.append(Answer(self.current_question, heard.text, self.asked_followup, start,
                                    heard.speech_ended_at or start, summary, str(asked_with)))
-        if self.settings.followups and not self.asked_followup:
+        if self._wants_followup(heard.text):
             return "followup"
         return "next"
 
@@ -239,12 +326,15 @@ class Interview(StateMachine):
         style = self._style()
         await self._gesture(style.gesture_before_followup)
         last = self.answers[-1]
+        example = self.questions[self.index].example(style.followup_style)
         prompt = (f'Interview question: "{last.question}"\n'
                   f'Candidate\'s answer: "{last.text}"\n'
                   f"Ask exactly one short follow-up question about this answer. "
-                  f"{FOLLOWUP_KINDS[style.followup_style]} Reply with the question only.")
-        question = await self._llm(prompt, style, "Could you tell me a bit more about that?")
+                  f"{FOLLOWUP_KINDS[style.followup_style]} "
+                  f'An example of this kind (do not copy it): "{example}" Reply with the question only.')
+        question = await self._llm(prompt, style, example)
         self.current_question = question
+        self.repeated = False
         self.silences = 0
         await self._say(question, style)
         return "answer"
@@ -268,8 +358,13 @@ class Interview(StateMachine):
                   f"webcam estimate of how they came across:\n{lines}\n"
                   "Give spoken feedback in at most five sentences: one strength, one or two concrete "
                   "things to improve in the content, and, if it fits, one gentle note on how they came "
-                  "across (for example eye contact). End on an encouraging note.")
-        await self._say("That was the last question. Here is some feedback.", style)
+                  "across. On how they came across, what good looks like: a relaxed, friendly "
+                  "expression with some smiling, and natural eye contact, which means mostly looking "
+                  "at the interviewer but glancing away now and then while thinking. Constant staring "
+                  "is not the goal: do not praise eye contact close to 100 percent as such, and "
+                  "praise smiling and a relaxed face when it was there. End on an encouraging note.")
+        await self._say("Here is some feedback on what we covered." if self.stopped
+                        else "That was the last question. Here is some feedback.", style)
         await self._say(await self._llm(prompt, style, "Thank you, you gave clear answers. "
                                                        "Keep practising with concrete examples."), style)
         return "goodbye"
