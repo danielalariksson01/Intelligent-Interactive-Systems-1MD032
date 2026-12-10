@@ -22,7 +22,7 @@ class FakeCoach:
 
 
 def timeline_with(emotion: str) -> PerceptionTimeline:
-    """Already calibrated (neutral, looking at Furhat), then `emotion` while looking at Furhat."""
+    """Already calibrated, silent and talking (neutral, looking at Furhat), then `emotion`."""
     tl = PerceptionTimeline()
     now = time.time()
     base = dict.fromkeys(EMOTIONS, 0.05)
@@ -31,6 +31,7 @@ def timeline_with(emotion: str) -> PerceptionTimeline:
         tl.push(Observation(t=now - 100 + i * 0.1, probs=base, eye_contact=True, gaze_yaw=0.0, gaze_pitch=0.0,
                             head_yaw=0.0, head_pitch=0.0, head_roll=0.0))
     assert tl.calibrate(now - 100, now - 99) is not None
+    assert tl.calibrate_speaking(now - 100, now - 99) is not None
     probs = dict.fromkeys(EMOTIONS, 0.05)
     probs[emotion] = 0.7
     for i in range(60 * 20):

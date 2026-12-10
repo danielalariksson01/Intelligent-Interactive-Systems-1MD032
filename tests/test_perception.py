@@ -141,6 +141,29 @@ def test_eye_contact_does_not_change_the_state_before_calibration() -> None:
     assert s.state is AffectState.COMPOSED and not s.looking_away
 
 
+def test_talking_alone_is_not_a_smile_with_a_talking_baseline() -> None:
+    tl = calibrated_timeline(neutral=0.6, happy=0.05)  # silent, mouth closed
+    for i in range(10):  # talking normally: the open mouth lifts "happy" by 20 points (Daniel, 10 Dec)
+        tl.push(obs(100 + i * 0.1, gaze_yaw=-14.0, neutral=0.4, happy=0.25))
+    silent_rule = tl.summary(100, 101)
+    assert silent_rule.state is AffectState.CONFIDENT and silent_rule.smile_share == 1.0  # the old problem
+    assert tl.calibrate_speaking(100, 101) is not None
+    talking = tl.summary(100, 101, speaking=True)
+    assert talking.state is AffectState.COMPOSED and talking.smile_share == 0.0
+    assert "talking vs silent: happy +20%" in tl.calibration.describe_speaking()
+    for i in range(10):  # smiling while talking: happy rises beyond normal talking
+        tl.push(obs(110 + i * 0.1, gaze_yaw=-14.0, neutral=0.2, happy=0.5))
+    smiling = tl.summary(110, 111, speaking=True)
+    assert smiling.state is AffectState.CONFIDENT and smiling.smile_share == 1.0
+
+
+def test_talking_baseline_needs_the_silent_one_first() -> None:
+    tl = PerceptionTimeline()
+    for i in range(10):
+        tl.push(obs(i * 0.1, neutral=0.6))
+    assert tl.calibrate_speaking(0, 1) is None and tl.calibration is None
+
+
 def test_calibration_needs_enough_frames() -> None:
     tl = calibrated_timeline(neutral=0.6)
     before = tl.calibration
@@ -264,14 +287,14 @@ def test_eye_contact_tolerance() -> None:
 
 
 def test_natural_smile_counts_as_confident() -> None:
-    # Daniel's test (10 Dec): baseline sad 42 %, a natural smile raised happy by ~5 points.
-    tl = calibrated_timeline(sad=0.42, happy=0.10)
+    # emotion_check.py (10 Dec): a natural smile +27 to +51 points, neutral talking drifts up to +8.
+    tl = calibrated_timeline(sad=0.29, happy=0.03)
     for i in range(10):
-        tl.push(obs(60 + i * 0.1, gaze_yaw=-14.0, sad=0.40, happy=0.15))  # +5 points: a relaxed smile
+        tl.push(obs(60 + i * 0.1, gaze_yaw=-14.0, sad=0.11, happy=0.30))  # +27 points: a natural smile
     s = tl.summary(60, 61)
     assert s.state is AffectState.CONFIDENT and s.smile_share == 1.0
     for i in range(10):
-        tl.push(obs(70 + i * 0.1, gaze_yaw=-14.0, sad=0.40, happy=0.12))  # +2 points: noise, not a smile
+        tl.push(obs(70 + i * 0.1, gaze_yaw=-14.0, sad=0.25, happy=0.11))  # +8 points: drift, not a smile
     s = tl.summary(70, 71)
     assert s.state is AffectState.COMPOSED and s.smile_share == 0.0
 

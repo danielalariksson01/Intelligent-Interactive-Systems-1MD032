@@ -93,7 +93,8 @@ QUESTIONS: tuple[InterviewQuestion, ...] = (
     ),
 )
 
-WARMUP_QUESTION = "Before we begin, how are you feeling today?"
+# Open enough to get a few sentences: the answer becomes the talking baseline (see warmup).
+WARMUP_QUESTION = "Before we begin, how are you feeling today, and what kind of job are you preparing for?"
 
 INTERVIEW_PROMPT = (
     "You are Furhat, a friendly social robot acting as a job interview coach. "
@@ -203,7 +204,21 @@ class Interview(StateMachine):
             return None
         start = heard.speech_started_at or heard.listen_started_at
         end = heard.speech_ended_at or start
-        return self.perception.summary(min(start, end - SMOOTHING_SECONDS), end)
+        return self.perception.summary(min(start, end - SMOOTHING_SECONDS), end, speaking=True)
+
+    def _calibrate_speaking(self, heard: Heard) -> None:
+        """The warm-up answer is the person talking normally: their talking baseline.
+        Without it, an open mouth alone reads as a smile (see perception/timeline.py)."""
+        cal = self.perception.calibration if self.perception is not None else None
+        if cal is None or cal.speaking_probs is not None:  # not calibrated, or already has one
+            return
+        start = heard.speech_started_at or heard.listen_started_at
+        end = heard.speech_ended_at or start
+        calibration = self.perception.calibrate_speaking(min(start, end - SMOOTHING_SECONDS), end)
+        if calibration is None:
+            print("        talking baseline: too few face frames, answers compared with the silent face")
+        else:
+            print(f"        {calibration.describe_speaking()}")
 
     def _adapt(self, summary: Summary | None) -> BehaviourStyle:
         """Feed one answer into the sticky style and print what Furhat will do."""
@@ -279,6 +294,7 @@ class Interview(StateMachine):
             self.transcript.append(("user", heard.text))
             if self.echo:
                 print(f"YOU:    {heard.text}")
+            self._calibrate_speaking(heard)
             self._adapt(self._summary(heard))
         style = self._style()
         await self._say("Good. Let's start." if style.state is not AffectState.NERVOUS

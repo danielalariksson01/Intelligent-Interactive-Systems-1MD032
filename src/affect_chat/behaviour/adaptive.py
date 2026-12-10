@@ -82,7 +82,7 @@ class AdaptiveBehaviour:
         return STYLES[self.state or AffectState.COMPOSED]
 
     def live_style(self) -> BehaviourStyle:
-        return self.style_for(self.timeline.current())
+        return self.style_for(self.timeline.current(speaking=True))
 
     # ---------------------------------------------------------------- speaking
 
@@ -128,7 +128,7 @@ class AdaptiveBehaviour:
                 now = time.monotonic()
                 if not talking(now):
                     continue
-                live = self.timeline.current()
+                live = self.timeline.current(speaking=True)  # only used while they talk
                 style = self.style_for(live)
                 scale = max(self.pause_scale, 0.01)
                 if live is not None and live.looking_away and                         now - last_encourage >= self.encourage_interval * scale:

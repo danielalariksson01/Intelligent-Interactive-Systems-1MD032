@@ -27,6 +27,18 @@ person relaxed and looking at Furhat as their baseline. After that:
   taken as confident (it becomes composed). People in an interview mostly keep
   a neutral face, so gaze is often the clearer signal.
 
+Talking baseline
+----------------
+The silent baseline has a closed mouth, but answers are spoken. The emotion
+head was trained on still photos (FER2013), where an open mouth mostly means
+laughing, surprise or fear, so just talking raises "happy" (and "surprise")
+above a silent baseline: everyone read as smiling and confident while
+speaking. ``calibrate_speaking(start, end)`` records the person's face while
+they talk normally (the interview's warm-up answer). Summaries made with
+``speaking=True`` (answers, and the live state while the person talks) then
+compare against that, so only what changes *beyond normal talking* counts.
+Gaze and eye contact keep the silent baseline (where Furhat is).
+
 Before calibration, the raw rules apply (confidence threshold, gaze at camera),
 and eye contact does not change the state: measured against the camera instead
 of Furhat it is too low for everyone.
@@ -39,7 +51,7 @@ import threading
 import time
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 from affect_chat.perception.affect import (
     DEFAULT_CONFIDENCE_THRESHOLD,
@@ -51,9 +63,11 @@ from affect_chat.perception.affect import (
 
 SMOOTHING_SECONDS = 2.0  # Tea's WINDOW, within the spec's 1-2 s
 DEFAULT_SHIFT_MARGIN = 0.15  # nervous / tense emotions must rise 15 points above baseline
-# A natural, relaxed smile moved "happy" only ~5 points in Daniel's test (10 Dec):
-# the head was trained on FER2013's posed faces. So happy counts from 4 points.
-DEFAULT_HAPPY_MARGIN = 0.04
+# Happy has its own margin, set from scripts/emotion_check.py (Tea and Daniel, 10 Dec),
+# happy in points above the talking baseline: neutral talking +8 for both, a smile while
+# talking +27 (Tea) and +47 (Daniel). 12 separates the two. (A first test gave Daniel's
+# smile only +5 and the margin was 4, but then neutral talking read as smiling.)
+DEFAULT_HAPPY_MARGIN = 0.12
 # The gaze model reports much smaller angles than the real ones (in the first
 # test, looking ~45 degrees away read as ~10), so the tolerance is small.
 DEFAULT_EYE_CONTACT_DEG = 6.0  # 4 was too strict: only staring counted (10 Dec)
@@ -97,11 +111,20 @@ class Calibration:
     start: float
     end: float
     gaze_jitter: float = math.nan  # spread (std, degrees) of the gaze reading while still
+    speaking_probs: dict[str, float] | None = None  # emotion baseline while talking normally
+    speaking_frames: int = 0
 
     def describe(self) -> str:
         top = max(self.probs, key=self.probs.get)
         return (f"baseline {top} {self.probs[top]:.0%}, gaze {self.gaze_yaw:.0f}/{self.gaze_pitch:.0f} deg "
                 f"(jitter {self.gaze_jitter:.1f} deg), {self.frames} frames")
+
+    def describe_speaking(self) -> str:
+        if self.speaking_probs is None:
+            return "no talking baseline"
+        silent, talking = self.probs, self.speaking_probs
+        moved = ", ".join(f"{e} {talking[e] - silent[e]:+.0%}" for e in ("happy", "surprise", "fear", "neutral"))
+        return f"talking baseline from {self.speaking_frames} frames; talking vs silent: {moved}"
 
 
 @dataclass
@@ -207,6 +230,31 @@ class PerceptionTimeline:
         )
         return self.calibration
 
+    def calibrate_speaking(self, start: float, end: float | None = None,
+                           min_frames: int = MIN_CALIBRATION_FRAMES) -> Calibration | None:
+        """Use this window (the person talking normally) as the emotion baseline for
+        ``speaking=True`` summaries. Needs the silent calibration first; returns None
+        (and changes nothing) without it or with fewer than ``min_frames`` faces."""
+        frames = self.window(start, end)
+        if self.calibration is None or len(frames) < min_frames:
+            return None
+        n = len(frames)
+        self.calibration = replace(
+            self.calibration,
+            speaking_probs={e: sum(f.probs.get(e, 0.0) for f in frames) / n for e in EMOTIONS},
+            speaking_frames=n,
+        )
+        return self.calibration
+
+    def _base(self, speaking: bool) -> dict[str, float] | None:
+        """The emotion baseline to compare with (None before calibration)."""
+        cal = self.calibration
+        if cal is None:
+            return None
+        if speaking and cal.speaking_probs is not None:
+            return cal.speaking_probs
+        return cal.probs
+
     def jitter_warning(self) -> str | None:
         """A note if the gaze reading is too unsteady for the eye-contact tolerance."""
         cal = self.calibration
@@ -219,9 +267,8 @@ class PerceptionTimeline:
     def reset_calibration(self) -> None:
         self.calibration = None
 
-    def _shift(self, probs: dict[str, float]) -> tuple[str, float]:
+    def _shift(self, probs: dict[str, float], base: dict[str, float]) -> tuple[str, float]:
         """The non-neutral emotion that rose most above the baseline."""
-        base = self.calibration.probs
         deltas = {e: probs.get(e, 0.0) - base.get(e, 0.0) for e in EMOTIONS if e != "neutral"}
         emotion = max(deltas, key=deltas.get)
         return emotion, deltas[emotion]
@@ -229,21 +276,20 @@ class PerceptionTimeline:
     def _margin(self, emotion: str) -> float:
         return self.happy_margin if emotion == "happy" else self.shift_margin
 
-    def _state(self, probs: dict[str, float]) -> AffectState:
-        if self.calibration is None:
+    def _state(self, probs: dict[str, float], base: dict[str, float] | None) -> AffectState:
+        if base is None:
             emotion = max(probs, key=probs.get)
             return to_state(emotion, probs[emotion], self.threshold)
-        base = self.calibration.probs
         risen = {e: probs.get(e, 0.0) - base.get(e, 0.0) for e in EMOTIONS if e != "neutral"}
         risen = {e: d for e, d in risen.items() if d >= self._margin(e)}
         if not risen:
             return AffectState.COMPOSED
         return EMOTION_TO_STATE[max(risen, key=risen.get)]
 
-    def _smiling(self, probs: dict[str, float]) -> bool:
-        if self.calibration is None:
+    def _smiling(self, probs: dict[str, float], base: dict[str, float] | None) -> bool:
+        if base is None:
             return max(probs, key=probs.get) == "happy" and probs["happy"] >= self.threshold
-        return probs.get("happy", 0.0) - self.calibration.probs.get("happy", 0.0) >= self.happy_margin
+        return probs.get("happy", 0.0) - base.get("happy", 0.0) >= self.happy_margin
 
     def _with_gaze(self, state: AffectState, eye_contact_ratio: float, frames: int) -> tuple[AffectState, bool]:
         """Let eye contact change the emotion-based state (calibrated only, see module docstring)."""
@@ -270,8 +316,9 @@ class PerceptionTimeline:
             hi = len(self._times) if end is None else bisect_right(self._times, end)
             return self._obs[lo:hi]
 
-    def summary(self, start: float, end: float | None = None) -> Summary | None:
-        """Smoothed perception between two times, or None if no face was seen."""
+    def summary(self, start: float, end: float | None = None, speaking: bool = False) -> Summary | None:
+        """Smoothed perception between two times, or None if no face was seen.
+        ``speaking``: the person was talking, compare with the talking baseline."""
         frames = self.window(start, end)
         if not frames:
             return None
@@ -279,15 +326,16 @@ class PerceptionTimeline:
         cal = self.calibration
         probs = {e: sum(f.probs.get(e, 0.0) for f in frames) / n for e in EMOTIONS}
         emotion = max(probs, key=probs.get)
-        states = Counter(self._state(f.probs) for f in frames)
+        base = self._base(speaking)
+        states = Counter(self._state(f.probs, base) for f in frames)
         offset = cal or Calibration({}, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0.0)
 
         def rel(value: float, base: float) -> float:
             return value - base if not math.isnan(base) else value
 
-        shift_emotion, shift = self._shift(probs) if cal else (None, None)
+        shift_emotion, shift = self._shift(probs, base) if cal else (None, None)
         eye_contact_ratio = sum(self._eye_contact(f) for f in frames) / n
-        state, looking_away = self._with_gaze(self._state(probs), eye_contact_ratio, n)
+        state, looking_away = self._with_gaze(self._state(probs, base), eye_contact_ratio, n)
         return Summary(
             emotion=emotion,
             confidence=probs[emotion],
@@ -307,13 +355,14 @@ class PerceptionTimeline:
             shift_emotion=shift_emotion,
             shift=round(shift, 4) if shift is not None else None,
             looking_away=looking_away,
-            smile_share=round(sum(self._smiling(f.probs) for f in frames) / n, 3),
+            smile_share=round(sum(self._smiling(f.probs, base) for f in frames) / n, 3),
         )
 
-    def current(self, seconds: float = SMOOTHING_SECONDS, now: float | None = None) -> Summary | None:
+    def current(self, seconds: float = SMOOTHING_SECONDS, now: float | None = None,
+                speaking: bool = False) -> Summary | None:
         """Smoothed perception over the last few seconds (Tea's sliding window)."""
         now = time.time() if now is None else now
-        return self.summary(now - seconds, now)
+        return self.summary(now - seconds, now, speaking=speaking)
 
     def latencies(self) -> list[float]:
         with self._lock:

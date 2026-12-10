@@ -118,7 +118,11 @@ class FreeChat(StateMachine):
         # A short reply ("yes") may hold no webcam frame at a few frames per second:
         # look at least SMOOTHING_SECONDS back from the end, like Tea's sliding window.
         start = min(start, end - SMOOTHING_SECONDS)
-        summary = self.perception.summary(start, end)
+        cal = self.perception.calibration
+        if cal is not None and cal.speaking_probs is None:  # first utterance: the talking baseline
+            if self.perception.calibrate_speaking(start, end) is not None:
+                print(f"        {self.perception.calibration.describe_speaking()}")
+        summary = self.perception.summary(start, end, speaking=True)
         self.last_summary = summary
         self.affect_log.append({"text": self.heard.text, "start": start, "end": end,
                                 "perception": summary.as_dict() if summary else None})
