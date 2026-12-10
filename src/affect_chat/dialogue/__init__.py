@@ -1,11 +1,13 @@
 """Dialogue side of the pipeline (board box: "State machine (in control)").
 
 `StateMachine` + `run_dialogue` are how a dialogue drives the robot.
-`FreeChat` is the first dialogue: open conversation answered by Gemini.
-The interview state machine goes here next.
+`FreeChat` is an open conversation answered by Gemini; `Interview` is the
+interview coach, adapting to how the person seems.
 """
 
 from affect_chat.dialogue.base import Dialogue, StateMachine, run_dialogue
 from affect_chat.dialogue.free_chat import FreeChat
+from affect_chat.dialogue.interview import INTERVIEW_PROMPT, QUESTIONS, Interview, InterviewSettings
 
-__all__ = ["Dialogue", "FreeChat", "StateMachine", "run_dialogue"]
+__all__ = ["INTERVIEW_PROMPT", "QUESTIONS", "Dialogue", "FreeChat", "Interview", "InterviewSettings",
+           "StateMachine", "run_dialogue"]

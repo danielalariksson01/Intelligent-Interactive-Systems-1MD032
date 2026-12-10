@@ -127,7 +127,7 @@ class FreeChat(StateMachine):
     async def respond(self) -> str:
         style = None
         if self.behaviour:  # style from how the person seemed while saying this
-            style = self.behaviour.style_for(self.last_summary)
+            style = self.behaviour.update(self.last_summary)
             print(f"        style: {style.describe()}")
             await self.behaviour.before_reply(style)
         try:

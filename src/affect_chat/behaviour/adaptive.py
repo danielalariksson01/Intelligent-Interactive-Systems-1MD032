@@ -1,12 +1,20 @@
 """Turns the affect styles into robot actions, using the webcam timeline.
 
 - Before replying: the style comes from how the person seemed *while saying*
-  their last utterance (`style_for(summary)`); Furhat makes that style's gesture
-  and speaks in its pacing.
+  their last utterances (`update(summary)`); Furhat makes that style's gesture
+  and speaks in its pacing. The style is sticky: it only changes once
+  ``switch_after`` utterances in a row point to the same new state, so one odd
+  reading does not flip Furhat between warm and challenging. The first reading
+  is taken as it is.
 - While listening: nods and soft glances follow the person's *live* state (the
   last 2 s). They only happen while the person is talking: if Furhat sends live
   text, nodding stops when it stops; if it sends none, nodding starts after a
   short delay (``fallback_start``) as a best guess.
+- Encouragement while listening: if the person looks away from Furhat for most
+  of the last 2 s while talking (calibrated only), Furhat smiles, at most every
+  ``encourage_interval`` seconds. Spoken encouragement would cut off Furhat's
+  listening, so it is kept non-verbal; the interview says its nudge only when
+  the person stays silent.
 """
 
 from __future__ import annotations
@@ -32,6 +40,8 @@ class AdaptiveBehaviour:
         glance_seconds: float = 1.0,
         fallback_start: float = 2.0,  # no live text: assume talking after this long
         tick: float = 0.5,
+        switch_after: int = 2,  # utterances in a row before the style changes
+        encourage_interval: float = 10.0,
     ) -> None:
         self.robot = robot
         self.timeline = timeline
@@ -40,6 +50,11 @@ class AdaptiveBehaviour:
         self.glance_seconds = glance_seconds
         self.fallback_start = fallback_start
         self.tick = tick
+        self.switch_after = switch_after
+        self.encourage_interval = encourage_interval
+        self.state: AffectState | None = None  # the sticky state behind the current style
+        self._candidate: AffectState | None = None  # a new state seen in the last utterance(s) ...
+        self._candidate_count = 0  # ... and how many in a row
         self.actions: list[tuple[float, str]] = []  # (time, what) for logs and tests
 
     # ------------------------------------------------------------------ styles
@@ -47,6 +62,24 @@ class AdaptiveBehaviour:
     @staticmethod
     def style_for(summary: Summary | None) -> BehaviourStyle:
         return STYLES[summary.state] if summary is not None else STYLES[AffectState.COMPOSED]
+
+    def update(self, summary: Summary | None) -> BehaviourStyle:
+        """Add how the person seemed in one utterance; returns the (sticky) style to use."""
+        if summary is not None:
+            seen = summary.state
+            if self.state is None:
+                self.state = seen
+            elif seen is self.state:
+                self._candidate, self._candidate_count = None, 0
+            else:
+                if seen is self._candidate:
+                    self._candidate_count += 1
+                else:
+                    self._candidate, self._candidate_count = seen, 1
+                if self._candidate_count >= self.switch_after:
+                    self._note(f"style {self.state} -> {seen}")
+                    self.state, self._candidate, self._candidate_count = seen, None, 0
+        return STYLES[self.state or AffectState.COMPOSED]
 
     def live_style(self) -> BehaviourStyle:
         return self.style_for(self.timeline.current())
@@ -89,14 +122,19 @@ class AdaptiveBehaviour:
             return now - started >= self.fallback_start * max(self.pause_scale, 0.01)
 
         async def companion() -> None:
-            last_nod = last_glance = time.monotonic()
+            last_nod = last_glance = last_encourage = time.monotonic()
             while True:
                 await asyncio.sleep(self.tick * max(self.pause_scale, 0.01))
                 now = time.monotonic()
                 if not talking(now):
                     continue
-                style = self.live_style()
+                live = self.timeline.current()
+                style = self.style_for(live)
                 scale = max(self.pause_scale, 0.01)
+                if live is not None and live.looking_away and                         now - last_encourage >= self.encourage_interval * scale:
+                    last_encourage = now
+                    self._note("encourage (looking away)")
+                    await self.robot.gesture("Smile")
                 if style.listen_nod_interval and now - last_nod >= style.listen_nod_interval * scale:
                     last_nod = now
                     self._note(f"nod ({style.state})")

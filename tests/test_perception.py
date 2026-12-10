@@ -104,7 +104,7 @@ def test_resting_face_read_as_sad_stays_composed_after_calibration() -> None:
 def test_clear_rise_above_baseline_changes_state() -> None:
     tl = calibrated_timeline(sad=0.43)
     for i in range(10):
-        tl.push(obs(20 + i * 0.1, happy=0.45, sad=0.2))  # smiling: happy rises far above baseline
+        tl.push(obs(20 + i * 0.1, gaze_yaw=-14.0, happy=0.45, sad=0.2))  # smiling at Furhat: happy rises
     s = tl.summary(20, 21)
     assert s.state is AffectState.CONFIDENT and s.shift_emotion == "happy" and s.shift > 0.3
 
@@ -116,6 +116,29 @@ def test_eye_contact_and_head_relative_to_baseline() -> None:
     s = tl.summary(30.0, 30.1)
     assert s.eye_contact_ratio == 0.5  # Furhat counts, the camera does not
     assert abs(s.head_yaw) < 1e-9 and abs(s.gaze_yaw - 7.5) < 1e-9  # relative to the baseline
+
+
+def test_looking_away_counts_towards_the_state() -> None:
+    tl = calibrated_timeline(neutral=0.6)
+    for i in range(10):  # neutral face, looking at the camera instead of Furhat
+        tl.push(obs(40 + i * 0.1, gaze_yaw=1.0, neutral=0.6))
+    s = tl.summary(40, 41)
+    assert s.state is AffectState.NERVOUS and s.looking_away and "looking away" in s.describe()
+    for i in range(10):  # smiling but not looking at Furhat: not confident
+        tl.push(obs(60 + i * 0.1, gaze_yaw=1.0, happy=0.45))
+    assert tl.summary(60, 61).state is AffectState.COMPOSED
+    for i in range(10):  # neutral and looking at Furhat: composed
+        tl.push(obs(80 + i * 0.1, gaze_yaw=-14.0, neutral=0.6))
+    s = tl.summary(80, 81)
+    assert s.state is AffectState.COMPOSED and not s.looking_away
+
+
+def test_eye_contact_does_not_change_the_state_before_calibration() -> None:
+    tl = PerceptionTimeline()
+    for i in range(10):
+        tl.push(obs(i * 0.1, eye_contact=False, neutral=0.9))
+    s = tl.summary(0, 1)
+    assert s.state is AffectState.COMPOSED and not s.looking_away
 
 
 def test_calibration_needs_enough_frames() -> None:

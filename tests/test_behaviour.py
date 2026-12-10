@@ -5,7 +5,7 @@ import time
 
 from affect_chat.behaviour import STYLES, AdaptiveBehaviour, split_sentences
 from affect_chat.dialogue import FreeChat, run_dialogue
-from affect_chat.perception import AffectState, Observation, PerceptionTimeline
+from affect_chat.perception import AffectState, Observation, PerceptionTimeline, Summary
 from affect_chat.perception.affect import EMOTIONS
 from affect_chat.robot import ScriptedRobot
 from affect_chat.robot.base import SILENCE, SPEECH_END, Heard
@@ -165,3 +165,52 @@ def test_chat_without_behaviour_is_unchanged() -> None:
     robot = ScriptedRobot(["hello", "goodbye"])
     asyncio.run(run_dialogue(FreeChat(PlainModel(), echo=False), robot))
     assert "Okay." in robot.said()
+
+
+# ------------------------------------------------------------- sticky style
+
+
+def summary_in(state: AffectState) -> Summary:
+    return Summary(emotion="neutral", confidence=0.5, state=state, probs={}, state_shares={},
+                   eye_contact_ratio=1.0, gaze_yaw=0.0, gaze_pitch=0.0, head_yaw=0.0, head_pitch=0.0,
+                   head_roll=0.0, frames=10, start=0.0, end=1.0)
+
+
+def test_style_changes_only_after_two_utterances_in_a_row() -> None:
+    behaviour = AdaptiveBehaviour(ScriptedRobot([]), PerceptionTimeline())
+    nervous, composed, confident = AffectState.NERVOUS, AffectState.COMPOSED, AffectState.CONFIDENT
+    assert behaviour.update(None).state is composed  # nothing seen yet
+    assert behaviour.update(summary_in(nervous)).state is nervous  # first reading is taken as it is
+    assert behaviour.update(summary_in(confident)).state is nervous  # one odd reading: no flip
+    assert behaviour.update(summary_in(nervous)).state is nervous
+    assert behaviour.update(summary_in(composed)).state is nervous
+    assert behaviour.update(None).state is nervous  # no face: keep the style (and the streak)
+    assert behaviour.update(summary_in(composed)).state is composed  # second composed in a row
+    assert any("style nervous -> composed" in what for _, what in behaviour.actions)
+
+
+# --------------------------------------------------------- encouragement
+
+
+def test_smiles_when_the_person_looks_away_while_talking() -> None:
+    tl = PerceptionTimeline()
+    now = time.time()
+    for i in range(10):  # baseline: looking at Furhat, 14 degrees to the side
+        tl.push(Observation(t=now - 20 + i * 0.1, probs=dict.fromkeys(EMOTIONS, 1 / 7), eye_contact=False,
+                            gaze_yaw=-14.0, gaze_pitch=0.0, head_yaw=0.0, head_pitch=0.0, head_roll=0.0))
+    assert tl.calibrate(now - 20, now - 19) is not None
+    probs = dict.fromkeys(EMOTIONS, 0.05)
+    probs["neutral"] = 0.7
+    for i in range(int(31 * 20)):  # then looking at the camera, away from Furhat
+        tl.push(Observation(t=now - 1 + i / 20, probs=probs, eye_contact=True, gaze_yaw=0.0, gaze_pitch=0.0,
+                            head_yaw=0.0, head_pitch=0.0, head_roll=0.0))
+    robot = SlowRobot(["I have been working on a robot project lately"])
+    behaviour = AdaptiveBehaviour(robot, tl, pause_scale=FAST)
+
+    async def go():
+        async with behaviour.listening() as on_partial:
+            await robot.listen(on_partial=on_partial)
+
+    asyncio.run(go())
+    assert "Smile" in gestures(robot)
+    assert any("encourage (looking away)" in what for _, what in behaviour.actions)

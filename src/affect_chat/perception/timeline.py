@@ -20,9 +20,16 @@ person relaxed and looking at Furhat as their baseline. After that:
   (at least ``shift_margin``), not from the raw probability;
 - eye contact means gaze within ``eye_contact_deg`` of the baseline gaze (where
   Furhat is), not of the camera;
-- gaze and head angles are reported relative to the baseline.
+- gaze and head angles are reported relative to the baseline;
+- eye contact also counts towards the state: someone who looks away from Furhat
+  for most of the window (eye contact below ``low_eye_contact``) reads as
+  nervous even with a neutral face, and a smile without eye contact is not
+  taken as confident (it becomes composed). People in an interview mostly keep
+  a neutral face, so gaze is often the clearer signal.
 
-Before calibration, the raw rules apply (confidence threshold, gaze at camera).
+Before calibration, the raw rules apply (confidence threshold, gaze at camera),
+and eye contact does not change the state: measured against the camera instead
+of Furhat it is too low for everyone.
 """
 
 from __future__ import annotations
@@ -47,6 +54,9 @@ DEFAULT_SHIFT_MARGIN = 0.15  # first guess: an emotion must rise 15 points above
 # The gaze model reports much smaller angles than the real ones (in the first
 # test, looking ~45 degrees away read as ~10), so the tolerance is small.
 DEFAULT_EYE_CONTACT_DEG = 4.0
+# First guess: looking at Furhat less than 40 % of the window counts as avoiding the gaze.
+DEFAULT_LOW_EYE_CONTACT = 0.4
+MIN_GAZE_FRAMES = 3  # fewer frames than this: too little to judge the gaze
 MIN_CALIBRATION_FRAMES = 8
 
 
@@ -112,6 +122,7 @@ class Summary:
     calibrated: bool = False
     shift_emotion: str | None = None  # calibrated: the emotion that rose most above baseline
     shift: float | None = None  # ... and by how much (probability points)
+    looking_away: bool = False  # calibrated: eye contact below low_eye_contact, counted in `state`
 
     def as_dict(self) -> dict:
         data = asdict(self)
@@ -124,6 +135,8 @@ class Summary:
             why = f"{self.shift_emotion} {self.shift:+.0%} vs baseline"
         else:
             why = f"{self.emotion} {self.confidence:.0%}, not calibrated"
+        if self.looking_away:
+            why += ", looking away"
         return f"{self.state} ({why}), eye contact {self.eye_contact_ratio:.0%}, {self.frames} frames"
 
 
@@ -145,6 +158,7 @@ class PerceptionTimeline:
     threshold: float = DEFAULT_CONFIDENCE_THRESHOLD  # raw rule, before calibration
     shift_margin: float = DEFAULT_SHIFT_MARGIN  # calibrated rule
     eye_contact_deg: float = DEFAULT_EYE_CONTACT_DEG  # calibrated rule
+    low_eye_contact: float = DEFAULT_LOW_EYE_CONTACT  # calibrated rule: below this = looking away
     max_age: float = 3600.0  # forget observations older than this (seconds)
     calibration: Calibration | None = None
     _obs: list[Observation] = field(default_factory=list, repr=False)
@@ -213,6 +227,16 @@ class PerceptionTimeline:
         emotion, shift = self._shift(probs)
         return EMOTION_TO_STATE[emotion] if shift >= self.shift_margin else AffectState.COMPOSED
 
+    def _with_gaze(self, state: AffectState, eye_contact_ratio: float, frames: int) -> tuple[AffectState, bool]:
+        """Let eye contact change the emotion-based state (calibrated only, see module docstring)."""
+        if self.calibration is None or frames < MIN_GAZE_FRAMES or eye_contact_ratio >= self.low_eye_contact:
+            return state, False
+        if state is AffectState.COMPOSED:
+            return AffectState.NERVOUS, True
+        if state is AffectState.CONFIDENT:
+            return AffectState.COMPOSED, True
+        return state, True  # nervous / tense: looking away fits, keep it
+
     def _eye_contact(self, obs: Observation) -> bool:
         cal = self.calibration
         if cal is None or math.isnan(cal.gaze_yaw) or math.isnan(cal.gaze_pitch):
@@ -244,13 +268,15 @@ class PerceptionTimeline:
             return value - base if not math.isnan(base) else value
 
         shift_emotion, shift = self._shift(probs) if cal else (None, None)
+        eye_contact_ratio = sum(self._eye_contact(f) for f in frames) / n
+        state, looking_away = self._with_gaze(self._state(probs), eye_contact_ratio, n)
         return Summary(
             emotion=emotion,
             confidence=probs[emotion],
-            state=self._state(probs),
+            state=state,
             probs={e: round(p, 4) for e, p in probs.items()},
             state_shares={str(s): round(states[s] / n, 3) for s in AffectState},
-            eye_contact_ratio=sum(self._eye_contact(f) for f in frames) / n,
+            eye_contact_ratio=eye_contact_ratio,
             gaze_yaw=rel(_nanmean([f.gaze_yaw for f in frames]), offset.gaze_yaw),
             gaze_pitch=rel(_nanmean([f.gaze_pitch for f in frames]), offset.gaze_pitch),
             head_yaw=rel(_nanmean([f.head_yaw for f in frames]), offset.head_yaw),
@@ -262,6 +288,7 @@ class PerceptionTimeline:
             calibrated=cal is not None,
             shift_emotion=shift_emotion,
             shift=round(shift, 4) if shift is not None else None,
+            looking_away=looking_away,
         )
 
     def current(self, seconds: float = SMOOTHING_SECONDS, now: float | None = None) -> Summary | None:

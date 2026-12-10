@@ -8,6 +8,11 @@ dialogue design (board box "Behaviour per affect").
 | confident | compact, no pauses                  | BrowRaise on challenge, Thoughtful    | direct                       | direct, crisp, probing   |
 | tense     | sentences <= 15 words, 1 s pauses   | Smile, fewer gestures                 | steady, short glances away   | calm, de-escalating      |
 
+Nudge (interview): what Furhat says when the person stays silent after a question:
+nervous "Take your time, there's no rush.", composed "Take a moment if you need
+to.", confident "Whenever you're ready.", tense "That's okay. Let's take it one
+step at a time."
+
 Pacing: neither Furhat API has a speech-rate control, so "slower" means shorter
 sentences sent one by one with a pause between them.
 """
@@ -32,6 +37,7 @@ class BehaviourStyle:
     glance_interval: float | None  # soft glance away at most every N s while listening
     tone: str  # how the LLM should word things
     followup_style: str  # "supportive" | "neutral" | "challenging" (interview)
+    nudge: str  # said when the person is silent after a question (interview)
 
     def describe(self) -> str:
         parts = []
@@ -60,6 +66,7 @@ STYLES: dict[AffectState, BehaviourStyle] = {
         listen_nod_interval=6.0, glance_interval=12.0,
         tone='Be warm and reassuring, e.g. "No rush", "That\'s a good start".',
         followup_style="supportive",
+        nudge="Take your time, there's no rush.",
     ),
     AffectState.COMPOSED: BehaviourStyle(
         state=AffectState.COMPOSED, max_sentence_words=None, sentence_pause=0.0,
@@ -67,6 +74,7 @@ STYLES: dict[AffectState, BehaviourStyle] = {
         listen_nod_interval=15.0, glance_interval=None,
         tone="Be neutral and professional.",
         followup_style="neutral",
+        nudge="Take a moment if you need to.",
     ),
     AffectState.CONFIDENT: BehaviourStyle(
         state=AffectState.CONFIDENT, max_sentence_words=None, sentence_pause=0.0,
@@ -74,6 +82,7 @@ STYLES: dict[AffectState, BehaviourStyle] = {
         listen_nod_interval=None, glance_interval=None,
         tone="Be direct and crisp, with less praise, and probe a little deeper.",
         followup_style="challenging",
+        nudge="Whenever you're ready.",
     ),
     AffectState.TENSE: BehaviourStyle(
         state=AffectState.TENSE, max_sentence_words=15, sentence_pause=1.0,
@@ -81,6 +90,7 @@ STYLES: dict[AffectState, BehaviourStyle] = {
         listen_nod_interval=None, glance_interval=15.0,
         tone='Be calm and de-escalating, e.g. "Let\'s take that one step at a time".',
         followup_style="neutral",
+        nudge="That's okay. Let's take it one step at a time.",
     ),
 }
 
