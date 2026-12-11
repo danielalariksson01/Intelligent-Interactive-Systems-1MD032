@@ -17,7 +17,7 @@ _REPEAT = re.compile(
     re.IGNORECASE,
 )
 _STOP = re.compile(
-    r"^\W*(please\W+)?((can|could) we\W+|i (want|would like|'d like) to\W+|let'?s\W+)?"
+    r"^\W*(please\W+)?((can|could) we\W+|i(?: want| would like|'d like) to\W+|let'?s\W+)?"
     r"(stop|quit|end|finish)(\W+(here|now|the interview|this interview|the session|please))*\W*$",
     re.IGNORECASE,
 )

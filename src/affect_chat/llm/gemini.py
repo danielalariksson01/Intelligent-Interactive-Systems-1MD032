@@ -82,12 +82,17 @@ class GeminiChat:
         model = os.getenv("LLM_MODEL") or os.getenv("GEMINI_MODEL") or DEFAULT_MODEL
         return cls(api_key=api_key, model=kwargs.pop("model", None) or model, **kwargs)
 
-    def _config(self):
+    def _config(self, system_prompt: str | None = None, **extra):
         from google.genai import types
 
-        config = {"system_instruction": self.system_prompt}
+        config = {"system_instruction": system_prompt or self.system_prompt, **extra}
         if self.thinking_level:
-            config["thinking_config"] = types.ThinkingConfig(thinking_level=self.thinking_level.upper())
+            try:
+                config["thinking_config"] = types.ThinkingConfig(thinking_level=self.thinking_level.upper())
+            except Exception:  # noqa: BLE001 - older google-genai has no thinking_level
+                logger.warning("This google-genai version has no thinking_level; running without it "
+                               "(pip install -U google-genai for faster replies)")
+                self.thinking_level = None
         return types.GenerateContentConfig(**config)
 
     def _new_chat(self):
@@ -120,3 +125,24 @@ class GeminiChat:
             else:
                 raise
         return clean_for_speech(response.text or "")
+
+    async def ask_json(self, prompt: str, system_prompt: str) -> str:
+        """A one-off request outside the chat history that should return JSON (used
+        for the per-question content scores). Returns the raw text."""
+        from google.genai import errors
+
+        async def send():
+            config = self._config(system_prompt, response_mime_type="application/json")
+            return await asyncio.wait_for(
+                self.client.aio.models.generate_content(model=self.model, contents=prompt, config=config),
+                self.timeout,
+            )
+
+        try:
+            response = await send()
+        except errors.ClientError as error:
+            if not (self.thinking_level and "think" in str(error).lower()):
+                raise
+            self.thinking_level = None
+            response = await send()
+        return response.text or ""

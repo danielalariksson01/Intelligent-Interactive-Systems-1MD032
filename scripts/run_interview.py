@@ -6,6 +6,11 @@
 
 With and without --adaptive is the comparison for the user study. Needs
 LLM_API_KEY in the .env file in the repo folder. Press Ctrl+C to stop.
+
+After each question Furhat gives a short critique (--no-critique to skip it).
+Each interview is saved to artifacts/sessions/interview-<time>.json and a
+report (.html, same name) opens in the browser at the end (--no-report to only
+save it). Rebuild a report with scripts/make_report.py.
 """
 
 from __future__ import annotations
@@ -14,15 +19,17 @@ import argparse
 import asyncio
 import logging
 import sys
+import webbrowser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from affect_chat.behaviour import AdaptiveBehaviour
-from affect_chat.dialogue import INTERVIEW_PROMPT, Interview, run_dialogue
+from affect_chat.dialogue import INTERVIEW_PROMPT, Interview, InterviewSettings, run_dialogue
 from affect_chat.llm import GeminiChat
 from affect_chat.perception import Perception, PerceptionTimeline
+from affect_chat.report import write_report
 from affect_chat.robot import ConsoleRobot, FurhatRobot, FurhatSettings
 
 
@@ -39,7 +46,11 @@ def parse_args() -> argparse.Namespace:
                         help="Furhat adapts pacing, gestures, gaze, tone and follow-ups (needs --webcam)")
     parser.add_argument("--camera", type=int, default=0, help="Webcam index (default 0)")
     parser.add_argument("--eye-contact-deg", type=float, default=None,
-                        help="Gaze tolerance around the calibrated spot (default 4)")
+                        help="Gaze tolerance around the calibrated spot (default 6)")
+    parser.add_argument("--no-critique", action="store_true", help="No spoken critique after each question")
+    parser.add_argument("--no-report", action="store_true", help="Save the report but do not open it")
+    parser.add_argument("--sessions", default=str(ROOT / "artifacts" / "sessions"),
+                        help="Folder for session logs and reports")
     parser.add_argument("-v", "--verbose", action="store_true", help="Show state changes and timing details")
     return parser.parse_args()
 
@@ -68,7 +79,9 @@ async def main() -> None:
         perception = Perception(timeline, camera_index=args.camera).start()
 
     behaviour = AdaptiveBehaviour(robot, timeline) if args.adaptive else None
-    interview = Interview(model, perception=timeline, behaviour=behaviour, echo=args.robot == "furhat")
+    settings = InterviewSettings(critique=not args.no_critique, log_dir=args.sessions)
+    interview = Interview(model, perception=timeline, behaviour=behaviour, settings=settings,
+                          echo=args.robot == "furhat")
     try:
         await run_dialogue(interview, robot)
     finally:
@@ -80,6 +93,16 @@ async def main() -> None:
             print(f"  {kind:9s} asked {a.style:9s} -> {a.affect_line()}")
         if behaviour is not None:
             print("Style changes:", [what for _, what in behaviour.actions if what.startswith("style")] or "none")
+        for r in interview.results:
+            c = r.content
+            content = f"{c.relevance}/{c.structure}/{c.specificity}" if c and c.error is None else "-"
+            print(f"  Q{r.index + 1}: content {content} (relevance/structure/specificity), "
+                  f"delivery {r.delivery.scores if r.delivery else '-'}")
+        if interview.log_path is not None:
+            report = write_report(interview.log_path)
+            print(f"\nSession log: {interview.log_path}\nReport:      {report}")
+            if not args.no_report:
+                webbrowser.open(report.resolve().as_uri())
 
 
 if __name__ == "__main__":

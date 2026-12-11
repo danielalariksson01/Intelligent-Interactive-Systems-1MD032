@@ -56,8 +56,8 @@ ANSWERS = ["I'm fine thanks", "I study computer science", "I built a robot", "I 
 
 def test_flow_questions_followups_feedback() -> None:
     interview, robot, coach = run(ANSWERS)
-    assert interview.trace == ["greet", "warmup", "ask", "answer", "followup", "answer", "next",
-                               "ask", "answer", "followup", "answer", "next", "feedback", "goodbye"]
+    assert interview.trace == ["greet", "warmup", "ask", "answer", "followup", "answer", "critique", "next",
+                               "ask", "answer", "followup", "answer", "critique", "next", "feedback", "goodbye"]
     said = robot.said()
     assert QUESTIONS[0] in said and QUESTIONS[1] in said
     assert said.count("What did you learn from it?") == 2
@@ -192,5 +192,6 @@ def test_intents_ignore_answers_that_only_mention_the_words() -> None:
     assert wants_repeat("Sorry, could you say the question again?") and wants_repeat("pardon?")
     assert not wants_repeat("We repeated the experiment three times before it finally worked out for us")
     assert wants_stop("I want to stop") and wants_stop("Can we end the interview here please")
+    assert wants_stop("I'd like to stop")
     assert not wants_stop("I had to stop the project") and not wants_stop("We stopped working on it")
     assert isinstance(DESIGN_QUESTIONS[0], InterviewQuestion)

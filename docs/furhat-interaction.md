@@ -12,10 +12,11 @@ folders follow the "Interview coach pipeline" board.
 | --- | --- | --- |
 | `src/affect_chat/robot/` | FurhatRobot adapter, Virtual Furhat | Built |
 | `src/affect_chat/llm/` | LLM coach (Gemini) | Built: free chat |
-| `src/affect_chat/dialogue/` | State machine (in control) | Built: base class + free chat |
+| `src/affect_chat/dialogue/` | State machine (in control) | Built: base class, free chat, interview |
 | `src/affect_chat/perception/` | Webcam, face crop, DINOv3, OpenFace, smoothing, AffectTimeline | Built (from TeasTest) |
 | `src/affect_chat/behaviour/` | Behaviour per affect | Built: style table + adaptive free chat |
-| `src/affect_chat/report/` | Session log, final report | Placeholder |
+| `src/affect_chat/scoring/` | Scoring + critique | Built (11 Dec) |
+| `src/affect_chat/report/` | Session log, final report | Built (11 Dec) |
 
 ```text
 scripts/chat_with_furhat.py
@@ -241,6 +242,41 @@ await run_dialogue(Interview(), FurhatRobot())
 `ScriptedRobot`. `dialogue/free_chat.py` is a complete working example:
 greet → listen → respond → listen … → goodbye.
 
+## Scoring, critique, session log and report (11 Dec)
+
+After each question (and its follow-up, if any) the interview goes to the
+`critique` state:
+
+```text
+answer(s) ──> rubric.measure()            Python: length, pace, eye contact, smiling,
+          │                               composure, head movement (1-5 each)
+          ├─> LLM call 1: ask_json()      one-off JSON, outside the chat history:
+          │                               relevance, structure, specificity, off_topic,
+          │                               filler words  ──> rubric.add_fillers()
+          └─> LLM call 2: reply()         2-3 spoken sentences: one strength, one improvement,
+                                          in the current style
+Furhat: "Thank you." + Thoughtful gesture while both run; speaks call 2 when it is back.
+Call 1 finishes in the background and feeds the final feedback, the log and the report.
+```
+
+- Bands for the delivery scores are at the top of `scoring/rubric.py`; eye contact
+  scores best at 50-85 % (staring is not rewarded), smiling at 10-60 %.
+- Filler words: the LLM lists them with counts (it can tell "like" the filler from
+  "like" the verb), Python caps each count at what is really in the transcript.
+  Furhat's ASR often drops "um"/"uh", so it is a lower bound.
+- A failing LLM never stops the interview: no critique is spoken, or the scores are
+  missing with an `error` note.
+- `--no-critique` turns the spoken critique off (scores are still made).
+
+The session log (`report/session.py`) is written to `artifacts/sessions/interview-<time>.json`
+after each question and at the end: answers with timings, webcam summaries,
+per-frame affect (`PerceptionTimeline.frame_details`, at most 5 per second),
+styles, scores, critiques, calibration, the final feedback and the transcript.
+`report/html.py` turns it into one self-contained HTML page (overall scores,
+feedback, per question the critique, scores with what was measured, the answers
+and an affect plot: state strip, eye contact over time, smile ticks).
+`run_interview.py` opens it at the end; `scripts/make_report.py` rebuilds it.
+
 ## Running
 
 ```bash
@@ -252,6 +288,8 @@ python scripts/chat_with_furhat.py                  # Virtual Furhat + microphon
 python scripts/chat_with_furhat.py --webcam         # ... plus webcam perception
 python scripts/chat_with_furhat.py --webcam --adaptive  # ... and Furhat adapts to how you seem
 python scripts/chat_with_furhat.py --robot console  # without Furhat
+python scripts/run_interview.py --webcam --adaptive --face "adult - default"  # the interview coach
+python scripts/make_report.py                       # rebuild the newest report
 pytest tests/test_dialogue.py tests/test_furhat_adapter.py tests/test_perception.py tests/test_behaviour.py
 ```
 

@@ -11,9 +11,11 @@ Webcam frames ────> affect adapter ──> estimate ───┘
 
 The code follows the "Interview coach pipeline" board: `robot/` (Furhat
 connection and listening), `llm/` (Gemini), `dialogue/` (state machines that
-drive the robot), and `perception/` and `report/` (not built yet). See
-[furhat-interaction.md](furhat-interaction.md) for what each part does and how
-a state machine plugs in.
+drive the robot, incl. the interview), `perception/` (webcam), `behaviour/`
+(behaviour per affect), `scoring/` (scores and critique after each question) and
+`report/` (session log and HTML report). See
+[furhat-interaction.md](furhat-interaction.md) for what each part does, and
+[../AGENTS.md](../AGENTS.md) for a handoff guide (status, decisions, traps).
 
 ## Component boundaries
 

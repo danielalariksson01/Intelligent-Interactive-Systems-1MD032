@@ -93,6 +93,18 @@ python scripts/chat_with_furhat.py --robot console  # no Furhat: type instead
 
 See [docs/furhat-interaction.md](docs/furhat-interaction.md) for how the code is organised.
 
+### Practise an interview
+
+```bash
+python scripts/run_interview.py --webcam --adaptive --face "adult - default"
+python scripts/run_interview.py --robot console     # no Furhat, no webcam: type answers
+python scripts/make_report.py                       # rebuild/open the newest report
+```
+
+Furhat asks the four design questions, follows up when it fits, gives a short
+critique after each question and sums up at the end. Each session is saved to
+`artifacts/sessions/` as JSON plus an HTML report with scores and affect plots.
+
 ### Webcam perception (Tea's pipeline)
 
 One-time setup: accept the terms of the gated DINOv3 model at

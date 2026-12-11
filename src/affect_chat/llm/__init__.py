@@ -2,6 +2,10 @@
 
 Anything with ``async reply(user_text, style=None) -> str`` can be used as a chat model,
 so tests and offline runs can swap Gemini for a fake.
+
+Optional: ``async ask_json(prompt, system_prompt) -> str``, a one-off request
+outside the chat history that returns JSON. The interview uses it for the
+per-question content scores and skips those scores when a model lacks it.
 """
 
 from typing import Protocol

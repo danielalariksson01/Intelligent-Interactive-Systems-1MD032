@@ -358,6 +358,34 @@ class PerceptionTimeline:
             smile_share=round(sum(self._smiling(f.probs, base) for f in frames) / n, 3),
         )
 
+    def frame_details(self, start: float, end: float | None = None, speaking: bool = False,
+                      max_rate: float = 5.0) -> list[dict]:
+        """Per-frame readings for the session log and the report's affect plot:
+        time, state, smiling, eye contact and head angles (relative to the
+        baseline once calibrated). At most ``max_rate`` frames per second."""
+        base = self._base(speaking)
+        cal = self.calibration
+        out: list[dict] = []
+        last = -math.inf
+        for f in self.window(start, end):
+            if f.t - last < 1.0 / max_rate:
+                continue
+            last = f.t
+            yaw, pitch = f.head_yaw, f.head_pitch
+            if cal is not None:
+                yaw = yaw - cal.head_yaw if not math.isnan(cal.head_yaw) else yaw
+                pitch = pitch - cal.head_pitch if not math.isnan(cal.head_pitch) else pitch
+            out.append({
+                "t": round(f.t, 3),
+                "state": str(self._state(f.probs, base)),
+                "smiling": self._smiling(f.probs, base),
+                "eye_contact": self._eye_contact(f),
+                "happy": round(f.probs.get("happy", 0.0), 3),
+                "head_yaw": None if math.isnan(yaw) else round(yaw, 2),
+                "head_pitch": None if math.isnan(pitch) else round(pitch, 2),
+            })
+        return out
+
     def current(self, seconds: float = SMOOTHING_SECONDS, now: float | None = None,
                 speaking: bool = False) -> Summary | None:
         """Smoothed perception over the last few seconds (Tea's sliding window)."""
